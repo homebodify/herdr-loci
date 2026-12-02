@@ -11,7 +11,18 @@ app's memory page shows, drawn natively in Herdr:
 - **Files**: Core and External lists with each file's description, and a reader.
 - **Recent memory changes**: a 6-month heatmap of memory commits (hover a day for its count,
   click to filter), the commit timeline, and each commit's diff.
+- **Search** across the panel (name, path, description): matching dots stay lit, Files and the
+  timeline keep only matching files and the changes that touched them.
+- **Health**: checks the memory and lists what needs tidying, worst first: possible secrets,
+  broken `[[links]]`, uncommitted or out-of-sync memory, files over Letta Code's size limits
+  (`.memfs.config.json` or its defaults: 20,000 characters per file, 65,536 for core memory),
+  mentions of agents that no longer exist, paths that are gone from the machine, files hidden from
+  the agent by Letta's index rule, and missing descriptions. Flagged files get a ring in the graph;
+  a file's issues show above it when opened. "Copy cleanup request" puts a ready-made request on
+  the clipboard for the agent to fix its own memory (the panel itself stays read-only).
 - An agent picker with pinned agents, and Letta Code's own subagents folded away.
+- 960px and wider: graph/files beside the changes. Narrower: stacked, graph/files on top (40%) and
+  the changes below (60%), so a file picked above opens right underneath.
 
 The panel is read-only. The name comes from the *method of loci*: memories kept in rooms of a
 memory palace, like files kept in the graph's boxes.
@@ -39,7 +50,7 @@ Herdr desktop app.
 - `helper/letta-memview` (Python 3, standard library only) reads Letta Code memory on that machine:
   local agents from `~/.letta/lc-local-backend/memfs/*/memory`, cloud agents from their local git
   clones in `~/.letta/agents/*/memory` (read at `origin/main` after a background `git fetch`, never
-  pulled or changed). Commands: `agents`, `tree`, `read`, `history`, `diff`, `graph`, `overview`.
+  pulled or changed). Commands: `agents`, `tree`, `read`, `history`, `diff`, `graph`, `overview`, `health`.
 - Core vs external follows Letta Code's rule: with a root `MEMORY.md`, core is the root `*.md`
   files; otherwise `system/*.md`. References are `[[path]]` and markdown links between files.
 - `layouts/loci.json` is a clone of Herdr's `main` layout with a Memory button in the tab bar and
@@ -73,7 +84,7 @@ Re-run `./install.sh herdr` after pulling updates.
 ## Mod commands
 
 For `keys.json` or scripting (`herdr-app do letta-memory.<command>`): `next-agent`, `prev-agent`,
-`picker`, `subagents`, `graph`, `files`, `changes`, `open-first`, `back`, `select-node`,
+`picker`, `subagents`, `agent:<name>`, `search:<text>`, `search-clear`, `width:<px>`, `graph`, `files`, `health`, `open-first`, `back`, `select-node`,
 `hover-node`, `clear`, `first-commit`, `pick-day`, `hover-day`, `zoom-in`, `zoom-out`, `fit`,
 `refresh`.
 

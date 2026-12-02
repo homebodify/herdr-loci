@@ -9,6 +9,7 @@ Commands (all print JSON, except `read`):
   diff <agent-id> <sha>  one commit's patch, per file and hunk
   graph <agent-id>       nodes (core / external / skill), groups and reference edges
   overview <agent-id>    tree + graph + history in one call
+  health <agent-id>      memory checks: broken refs, orphans, gone agents, format, size, sync, secrets
 
 Local agents are read from their live memfs working tree. Cloud agents are read from
 `origin/main` after a `git fetch` (never the working tree, never a pull), so a diverged
@@ -221,7 +222,7 @@ def history(a, days=183):
     """Commits of the last `days` days: per-day counts for the heatmap, and the newest 300."""
     sep = "\x1e"
     _, out = git(a["dir"], "log", ref(a), "--first-parent", f"--since={days}.days",
-                 f"--format={sep}%H%x00%an%x00%ct%x00%s", "--shortstat", timeout=30)
+                 f"--format={sep}%H%x00%an%x00%ct%x00%s", "--numstat", timeout=30)
     commits, counts = [], {}
     for rec in out.split(sep):
         rec = rec.strip()
@@ -234,14 +235,26 @@ def history(a, days=183):
         h, author, ct, subject = parts[0], parts[1], int(parts[2]), parts[3]
         day = time.strftime("%Y-%m-%d", time.localtime(ct))
         counts[day] = counts.get(day, 0) + 1
-        ins = dels = files = 0
-        for k, v in ((m.split()[1], int(m.split()[0])) for m in stat.strip().split(", ") if m.strip() and m.split()[0].isdigit()):
-            if k.startswith("file"): files = v
-            elif k.startswith("insertion"): ins = v
-            elif k.startswith("deletion"): dels = v
+        # --numstat: one "added<TAB>deleted<TAB>path" line per file ("-" for binary files).
+        ins = dels = 0
+        paths = []
+        for line in stat.strip().splitlines():
+            parts3 = line.split("\t")
+            if len(parts3) != 3:
+                continue
+            added, deleted, fpath = parts3
+            ins += int(added) if added.isdigit() else 0
+            dels += int(deleted) if deleted.isdigit() else 0
+            # Renames read "dir/{old => new}.md" or "old => new": keep the new path.
+            if " => " in fpath:
+                import re as _re
+                fpath = _re.sub(r"\{[^{}]* => ([^{}]*)\}", r"\1", fpath).replace("//", "/")
+                fpath = fpath.split(" => ")[-1]
+            paths.append(fpath)
+        files = len(paths)
         if len(commits) < 2000:
             commits.append({"hash": h, "author": author, "time": ct, "subject": subject,
-                            "files": files, "insertions": ins, "deletions": dels})
+                            "files": files, "insertions": ins, "deletions": dels, "paths": paths[:60]})
     return {"id": a["id"], "days": days, "today": time.strftime("%Y-%m-%d"), "total": sum(counts.values()),
             "counts": counts, "commits": commits}
 
@@ -308,7 +321,10 @@ def graph(a):
         body = texts.get(p) or ""
         base = os.path.dirname(p)
         targets = [m.strip() for m in wiki.findall(body)]
-        targets += [os.path.normpath(os.path.join(base, m)) for m in link.findall(body) if "://" not in m]
+        # Links are relative to the file, or (as Letta memory indexes often write them) to the root.
+        for m in link.findall(body):
+            if "://" not in m:
+                targets += [os.path.normpath(os.path.join(base, m)), os.path.normpath(m)]
         for tgt in targets:
             tgt = tgt.removesuffix(".md")
             q = by_stem.get(tgt) or by_stem.get(tgt.lstrip("./"))
@@ -317,6 +333,174 @@ def graph(a):
     for f in t["files"]:
         f["core"] = is_core(f["path"])
     return {"id": a["id"], "nodes": nodes, "edges": [list(e) for e in sorted(edges)], "tree": t}
+
+
+LETTA_LIMITS = {"maxDepth": 2, "maxFileCharacters": 20000, "maxCoreMemoryCharacters": 65536}  # Letta Code defaults
+SECRET_PATTERNS = [
+    ("API key", r"\bsk-(?:let-|proj-|ant-)?[A-Za-z0-9_\-]{20,}"),
+    ("GitHub token", r"\bgh[pousr]_[A-Za-z0-9]{30,}"),
+    ("Slack token", r"\bxox[abpr]-[A-Za-z0-9\-]{10,}"),
+    ("AWS key", r"\bAKIA[0-9A-Z]{16}\b"),
+    ("private key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+]
+STATUS_WORDS = r"\b(currently|in progress|pending|wip|todo|as of|for now|right now|next step|진행 중|대기|현재|지금 상태|미확인)\b"
+
+
+def health(a):
+    """Deterministic memory checks; each issue: kind, severity (high/medium/low), path, detail."""
+    import re
+    g = graph(a)
+    t = g["tree"]
+    files = {f["path"]: f for f in t["files"]}
+    md = [p for p in files if p.endswith(".md") and not p.startswith(".letta/")]
+    texts = cloud_texts(a, md) if a["kind"] == "cloud" else {p: read_text(a, p) or "" for p in md}
+    try:
+        cfg = json.loads(read_text(a, ".memfs.config.json") or "{}")
+    except ValueError:
+        cfg = {}
+    limits = {k: cfg.get(k, v) for k, v in LETTA_LIMITS.items()}
+    issues = []
+    add = lambda kind, sev, path, detail: issues.append({"kind": kind, "severity": sev, "path": path, "detail": detail})
+
+    # 1. Broken references: [[path]] / markdown links to memory files that don't exist, and
+    #    paths on this machine (~/..., /home/...) that no longer exist. Code (fenced or inline) is
+    #    skipped, skills are third-party docs and skipped, and archives only get a low note.
+    stems = {os.path.splitext(p)[0] for p in md} | {os.path.splitext(p)[0].removeprefix("system/") for p in md}
+    wiki = re.compile(r"\[\[([^\]|#\"',]+)")
+    link = re.compile(r"\]\(([^)#\s]+\.md)\)")
+    localpath = re.compile(r"(?<![\w/])(~/[\w.\-/]+|/home/[\w.\-]+/[\w.\-/]+)")
+    code = re.compile(r"```.*?```|`[^`\n]*`", re.S)
+    archived = lambda p: "/archive/" in "/" + p or p.startswith(("history/", "archive/"))
+    exists = lambda tgt: tgt in stems or any(s2.endswith("/" + tgt) for s2 in stems)
+    for p in md:
+        if p.startswith("skills/"):
+            continue
+        raw_body = texts.get(p) or ""
+        body = code.sub(" ", raw_body)
+        base = os.path.dirname(p)
+        bad = []
+        for target in {m.strip() for m in wiki.findall(body)}:
+            if " " in target.strip() and "/" not in target:
+                continue  # prose in double brackets, not a path
+            tgt = target.removesuffix(".md").lstrip("./")
+            if not exists(tgt):
+                bad.append(f"[[{target}]]")
+        for target in set(link.findall(body)):
+            if "://" in target:
+                continue
+            rel = os.path.splitext(os.path.normpath(os.path.join(base, target)))[0]
+            root = os.path.splitext(os.path.normpath(target))[0].lstrip("./")
+            if not exists(rel) and not exists(root):
+                bad.append(f"({target})")
+        if bad:
+            add("broken-ref", "low" if archived(p) else "high", p,
+                f"{len(bad)} link(s) to memory files that don't exist: " + ", ".join(bad[:3]) + ("…" if len(bad) > 3 else ""))
+        missing = []
+        for raw in sorted(set(localpath.findall(raw_body))):
+            path = raw.rstrip(".,:;)`'\"")
+            if any(c in path for c in "<>*$"):
+                continue
+            full = os.path.expanduser(path)
+            if full.startswith(HOME) and not os.path.exists(full) and path not in missing:
+                missing.append(path)
+        if missing:
+            add("missing-path", "low" if archived(p) else "medium", p,
+                f"{len(missing)} path(s) no longer on this machine: " + ", ".join(missing[:3]) + ("…" if len(missing) > 3 else ""))
+
+    # 2. Unreachable files, by Letta Code's own projection rule (isProjectedMemoryPath): with a
+    #    root MEMORY.md (memfs-v2) a file is listed to the agent only if every folder above it has
+    #    its own MEMORY.md; skills are found by the skill system. memfs-v1 lists every file.
+    is_core = core_rule(set(md))
+    if "MEMORY.md" in md:
+        unreachable = {}
+        for p in md:
+            if "/" not in p or p.startswith("skills/"):
+                continue
+            parts, cur = p.split("/")[:-1], ""
+            for part in parts:
+                cur = f"{cur}/{part}" if cur else part
+                if f"{cur}/MEMORY.md" not in files:
+                    unreachable.setdefault(cur, []).append(p)
+                    break
+        for folder, ps in sorted(unreachable.items()):
+            add("orphan", "medium", ps[0] if len(ps) == 1 else "",
+                f"{len(ps)} file(s) in {folder}/ are hidden from the agent: {folder}/ has no MEMORY.md index"
+                + (": " + ", ".join(os.path.basename(x) for x in ps[:3]) + ("…" if len(ps) > 3 else "") if len(ps) > 1 else ""))
+
+    # 3. Agent IDs that no longer exist.
+    known = {x["id"] for x in list_agents()}
+    names = cache_json("names.json", {})
+    agent_id = re.compile(r"\bagent-(?:local-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
+    for p in md:
+        for aid in set(agent_id.findall(texts.get(p) or "")):
+            if aid in known:
+                continue
+            gone = aid.startswith("agent-local-") or (cloud_name(aid, names) is None)
+            if gone:
+                add("gone-agent", "medium", p, f"mentions {aid[:22]}…, an agent that no longer exists")
+    save_cache("names.json", names)
+
+    # 4. Format: frontmatter and description.
+    for p in md:
+        # Index files and a skill's supporting docs don't need their own frontmatter.
+        if os.path.basename(p) == "MEMORY.md" or (p.startswith("skills/") and os.path.basename(p) != "SKILL.md"):
+            continue
+        body = texts.get(p) or ""
+        d = description(body) if body.startswith("---") else None
+        if not body.startswith("---"):
+            add("format", "medium", p, "no frontmatter (name/description)")
+        elif not d:
+            add("format", "medium", p, "frontmatter has no description")
+        elif len(d) > 300:
+            add("format", "low", p, f"description is long ({len(d)} characters); one line is easier to scan")
+        elif len(d) < 15:
+            add("format", "low", p, "description is very short")
+
+    # 5. Size, against Letta Code's memory constraints.
+    core_total, deep = 0, []
+    for p in md:
+        n = len(texts.get(p) or "")
+        if is_core(p):
+            core_total += n
+        if n > limits["maxFileCharacters"]:
+            add("size", "low" if archived(p) else "high", p, f"{n:,} characters, over the {limits['maxFileCharacters']:,} per-file limit; split it")
+        elif n > 0.8 * limits["maxFileCharacters"]:
+            add("size", "medium", p, f"{n:,} characters, near the {limits['maxFileCharacters']:,} per-file limit")
+        if p.count("/") > limits["maxDepth"] and not p.startswith("skills/"):
+            deep.append(p)
+    if deep:
+        add("size", "low", "", f"{len(deep)} file(s) nested deeper than {limits['maxDepth']} folders, e.g. " + ", ".join(deep[:2]))
+    if core_total > 0.8 * limits["maxCoreMemoryCharacters"]:
+        add("size", "high" if core_total > limits["maxCoreMemoryCharacters"] else "medium", "",
+            f"core memory is {core_total:,} characters of {limits['maxCoreMemoryCharacters']:,} (always in the prompt)")
+
+    # 6. Sync: uncommitted work, and for cloud clones how far they are from the server.
+    _, status = git(a["dir"], "status", "--porcelain")
+    dirty = [l[3:] for l in status.splitlines() if l.strip()]
+    if dirty:
+        add("sync", "medium", "", f"{len(dirty)} uncommitted change(s): " + ", ".join(dirty[:4]) + ("…" if len(dirty) > 4 else ""))
+    if a["kind"] == "cloud":
+        _, counts = git(a["dir"], "rev-list", "--left-right", "--count", "HEAD...origin/main")
+        try:
+            ahead, behind = (int(x) for x in counts.split())
+        except ValueError:
+            ahead = behind = 0
+        if ahead or behind:
+            add("sync", "high" if ahead and behind else "medium", "",
+                f"local clone is {ahead} commit(s) ahead and {behind} behind the server")
+
+    # 7. Secrets: things that look like keys or tokens (shown masked).
+    for p in md:
+        body = texts.get(p) or ""
+        for label, pat in SECRET_PATTERNS:
+            m = re.search(pat, body)
+            if m:
+                s = m.group(0)
+                add("secret", "high", p, f"looks like a {label} ({s[:6]}…{s[-3:]}); memory should never hold secrets")
+
+    rank = {"high": 0, "medium": 1, "low": 2}
+    issues.sort(key=lambda i: (rank[i["severity"]], i["kind"], i["path"]))
+    return {"id": a["id"], "limits": limits, "core_characters": core_total, "issues": issues}
 
 
 def main(argv):
@@ -349,6 +533,8 @@ def main(argv):
         print(json.dumps(diff(find_agent(argv[1]), argv[2])))
     elif cmd == "graph" and len(argv) == 2:
         print(json.dumps(graph(find_agent(argv[1]))))
+    elif cmd == "health" and len(argv) == 2:
+        print(json.dumps(health(find_agent(argv[1]))))
     elif cmd == "overview" and len(argv) == 2:
         # Everything the panel shows for one agent, in one call (one round trip from the Mac).
         a = find_agent(argv[1])

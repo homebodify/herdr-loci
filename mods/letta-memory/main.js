@@ -6,13 +6,14 @@
 // layout's "letta-memory-panel" node.
 import { View, div, svg, PathBuilder, uniform_list } from "gpui-kit";
 import { createSim, step, collide, pin, ALPHA_MIN } from "./force.js";
-import { v_flex, h_flex, TextView, Scrollbar } from "gpui-base";
+import { v_flex, h_flex, TextView, Scrollbar, InputState, Input } from "gpui-base";
 import { exec, run, machines, shared, setShared, theme, settings, layout, nextCommand, props as blockProps } from "herdr";
 
 const PANEL = "letta-memory-panel";
 const PICKED = "lettaMemory.agent.v1";
 const PATHS = 'PATH="$HOME/.local/bin:$PATH"; export PATH';
-const WIDE = 860; // panel width at which the graph/files and the changes sit side by side
+const WIDE = 960;     // panel width at which graph/files and the changes sit side by side; narrower, they stack
+const TWO_COL = 520;  // width at which the changes card shows its timeline and the chosen diff side by side
 const WEEKS = 26;
 const HEAT = "#f97316"; // the heatmap's orange, the same in every theme
 // Graph dots in the same warm family: core files orange, skills amber, external files warm white.
@@ -141,8 +142,12 @@ export default class LettaMemory extends View {
     if (this.role === "toggle") return;
     this.agents = []; this.subagents = []; this.showSubagents = false; this.agentId = shared(PICKED) ?? null; this.picking = false;
     this.data = new Map(); this.diffs = new Map();
-    this.scope = "agent"; this.view = "graph"; this.narrowTab = "graph"; this.fileTab = "core";
+    this.scope = "agent"; this.view = "graph"; this.fileTab = "core";
     this.file = null; this.doc = null; this.node = null; this.hover = null; this.commit = null; this.docs = new Map();
+    // One search for the whole panel: it lights matching dots, filters Files and the changes.
+    this.health = new Map(); // agent id -> { issues, limits, core_characters } | { error }
+    this.query = ""; this.search = InputState.new({ placeholder: "Search memory" });
+    this.search.on("change", (_e, cx) => { this.query = this.search.value(); cx.notify(); });
     this.day = null; this.heatTip = null; this.k = 1; this.ox = 0; this.oy = 0; this.userView = false; this.drag = null; this.gsize = null;
     this.loading = false; this.error = null; this.token = 0; this.wasHidden = true;
     const hidden = () => Boolean(find(layout(), PANEL)?.hidden);
@@ -158,7 +163,11 @@ export default class LettaMemory extends View {
       cx.notify();
     });
     cx.timer.every(60000, (cx) => { if (!hidden()) this.loadAgent(cx, this.agentId, false); });
-    cx.timer.every(500, (cx) => { const h = hidden(); if (this.wasHidden && !h) this.loadAgents(cx); this.wasHidden = h; });
+    cx.timer.every(500, (cx) => {
+      const h = hidden(); if (this.wasHidden && !h) this.loadAgents(cx); this.wasHidden = h;
+      // Health results arrive in the background; redraw once when a new one lands.
+      if (this.healthAt && this.healthAt !== this.healthSeen) { this.healthSeen = this.healthAt; cx.notify(); }
+    });
     // Commands for keys.json and scripted checks: letta-memory.<command>.
     cx.spawn(async (cx) => {
       for (;;) {
@@ -167,8 +176,8 @@ export default class LettaMemory extends View {
         if ((c === "next-agent" || c === "prev-agent") && n) this.pick(this.agents[(i + (c === "next-agent" ? 1 : n - 1)) % n].id, cx);
         else if (c === "open-first" && d) { const f = d.tree.files.find((x) => x.path.endsWith(".md") && x.core); if (f) this.open(cx, f.path); }
         else if (c === "back") { this.file = null; this.doc = null; }
-        else if (c === "graph" || c === "files") { this.view = c; this.narrowTab = c; this.file = null; }
-        else if (c === "changes") this.narrowTab = "changes";
+        else if (c === "graph" || c === "files" || c === "health") { this.view = c; this.file = null; }
+        else if (c.startsWith("width:")) run("layout.resize", { id: PANEL, px: Number(c.slice(6)) });
         else if (c === "first-commit" && d?.history.commits[0]) this.pickCommit(cx, d.history.commits[0].hash);
         else if (c === "select-node" && d) this.selectNode(cx, [...d.sim.nodes].sort((a, b) => (d.sim.degree.get(b) ?? 0) - (d.sim.degree.get(a) ?? 0))[0]?.path ?? null);
         else if (c === "hover-node" && d) this.hover = [...d.sim.nodes].sort((a, b) => (d.sim.degree.get(b) ?? 0) - (d.sim.degree.get(a) ?? 0))[0]?.path ?? null;
@@ -176,6 +185,8 @@ export default class LettaMemory extends View {
         else if (c === "zoom-in" || c === "zoom-out") { const f = c === "zoom-in" ? 1.25 : 0.8; this.userView = true; this.k *= f; }
         else if (c === "fit") this.userView = false;
         else if (c === "picker") this.picking = !this.picking;
+        else if (c.startsWith("search:")) { this.search.set_value(c.slice(7)); this.query = c.slice(7); }
+        else if (c === "search-clear") { this.search.set_value(""); this.query = ""; }
         else if (c.startsWith("agent:")) { const a = [...this.agents, ...this.subagents].find((x) => x.name === c.slice(6)); if (a) this.pick(a.id, cx); }
         else if (c === "subagents") this.showSubagents = !this.showSubagents;
         else if ((c === "pick-day" || c === "hover-day") && d) {
@@ -187,6 +198,22 @@ export default class LettaMemory extends View {
         cx.notify();
       }
     });
+  }
+
+  // Paths whose name, path or description contain every word of the search, or null without one.
+  matches(d) {
+    const q = this.query.trim().toLowerCase();
+    if (!q || !d) return null;
+    const key = `${this.agentId}\u0000${q}\u0000${d.tree.files.length}`;
+    if (this.matchKey === key) return this.matchSet;
+    const words = q.split(/\s+/);
+    const set = new Set();
+    for (const f of d.tree.files) {
+      const hay = `${f.path} ${f.description ?? ""}`.toLowerCase();
+      if (words.every((w) => hay.includes(w))) set.add(f.path);
+    }
+    this.matchKey = key; this.matchSet = set;
+    return set;
   }
 
   current() { const d = this.data.get(this.agentId); return d && !d.error ? d : null; }
@@ -221,6 +248,8 @@ export default class LettaMemory extends View {
   async fetchAgent(id) {
     try {
       const d = JSON.parse(await memview(["overview", id]));
+      memview(["health", id]).then((out) => { this.health.set(id, JSON.parse(out)); this.healthAt = Date.now(); })
+        .catch((e) => { this.health.set(id, { error: String(e.message ?? e) }); this.healthAt = Date.now(); });
       // Keep a settled layout across refreshes: same files keep their places, only new ones move in.
       const old = this.data.get(id)?.sim;
       d.sim = createSim(d.graph);
@@ -249,7 +278,6 @@ export default class LettaMemory extends View {
   open(cx, path) {
     const id = this.agentId;
     this.file = path; this.doc = null;
-    if (this.narrowTab === "changes") this.narrowTab = this.view;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
@@ -296,21 +324,27 @@ export default class LettaMemory extends View {
     if (this.scope === "shared") return card(t).flex_1().mx(8).mb(8).child(this.sharedView(t, agent));
     const d = this.data.get(this.agentId);
     if (!d || d.error) return card(t).flex_1().mx(8).mb(8).child(this.status(t, d));
-    const left = this.file ? this.reader(t) : this.view === "graph" ? this.graphView(t, d, wide) : this.filesView(t, d);
-    const nodeOpen = this.node && this.view === "graph" && d.sim.at.has(this.node);
+    const left = this.file ? this.reader(t) : this.view === "graph" ? this.graphView(t, d, wide) : this.view === "health" ? this.healthView(t, d) : this.filesView(t, d);
+    // A file chosen in the graph or the Files list opens in the right card, in place of the changes.
+    const nodeOpen = this.node && d.sim.at.has(this.node);
     if (wide) return h_flex().flex_1().min_h(0).px(8).pb(8).gap(8)
       .child(card(t).flex_1().h_full().child(left))
       .child(card(t).flex_1().h_full().child(nodeOpen ? this.nodePane(t, d) : this.changesView(t, d, wide)));
-    const body = this.narrowTab === "changes" ? this.changesView(t, d, wide) : nodeOpen && !this.file ? this.nodePane(t, d) : left;
-    return card(t).flex_1().mx(8).mb(8).child(body);
+    // Narrow: one screen, graph or files on top and the changes (or the chosen file) below, so a
+    // pick above shows its result right underneath.
+    return v_flex().flex_1().min_h(0).px(8).pb(8).gap(8)
+      // 40 / 60: the graph needs less height than the heatmap, timeline and diff below it.
+      .child(card(t).flex_basis(0).flex_grow(2).min_h(0).w_full().child(left))
+      .child(card(t).flex_basis(0).flex_grow(3).min_h(0).w_full().child(nodeOpen ? this.nodePane(t, d) : this.changesView(t, d, wide)));
   }
 
   header(t, agent, wide, cx) {
     const iconButton = (id, name, onClick) => h_flex().id(id).size(26).flex_none().justify_center().items_center().rounded(6).cursor_pointer()
       .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click(onClick).child(icon(name, 14, t.muted));
     const name = agent?.name ?? (this.loading ? "Loading…" : "No agent");
-    const views = wide ? [["graph", "Graph", "graph"], ["files", "Files", "files"]] : [["graph", "Graph", "graph"], ["files", "Files", "files"], ["changes", "Changes", "history"]];
-    const value = wide ? this.view : this.narrowTab;
+    const hl = this.health.get(this.agentId), worth = hl?.issues?.filter((i) => i.severity !== "low").length ?? 0;
+    const views = [["graph", "Graph", "graph"], ["files", "Files", "files"], ["health", worth ? `Health ${worth}` : "Health", "alert"]];
+    const value = this.view;
     return v_flex().flex_none().px(10).pt(8).pb(8).gap(6)
       .child(h_flex().h(30).gap(8).items_center()
         .child(icon("mark", 16, t.foreground))
@@ -325,6 +359,7 @@ export default class LettaMemory extends View {
           .child(icon(this.picking ? "chevron-down" : "chevron-right", 13, t.muted)))
         .child(h_flex().h(20).px(8).items_center().rounded(10).bg(t.selected).text_size(S().label).text_color(t.muted).child(hostOn() ?? "this machine"))
         .child(div().flex_1())
+        .child(this.searchBox(t))
         .child(iconButton("lm-refresh", "refresh", (_e, cx) => { this.data.delete(this.agentId); this.loadAgents(cx); }))
         .child(iconButton("lm-close", "close", () => run("layout.hide", { id: PANEL }))))
       .child(h_flex().gap(8).items_end().border_b(1).border_color(t.border)
@@ -332,9 +367,22 @@ export default class LettaMemory extends View {
           (k, cx) => { this.scope = k; this.picking = false; cx.notify(); }))
         .child(div().flex_1())
         .children([this.scope === "agent" ? div().pb(4).child(pills(t, "lm-view", views, value, (k, cx) => {
-          if (k === "changes") this.narrowTab = "changes"; else { this.view = k; this.narrowTab = k; this.file = null; }
+          this.view = k; this.file = null;
           cx.notify();
         })) : null].filter(Boolean)));
+  }
+
+  searchBox(t) {
+    const m = this.matches(this.current());
+    return h_flex().w(260).flex_shrink(1).min_w(140).h(28).pl(9).pr(4).gap(6).items_center().rounded(7).border_1()
+      .border_color(m ? alpha(HEAT, 0.6) : t.border).bg(t.background)
+      .child(icon("search", 13, m ? HEAT : t.muted))
+      .child(Input.new(this.search).flex_1().min_w(0).h_full().text_size(S().secondary).text_color(t.foreground))
+      .children(m ? [
+        div().flex_none().text_size(S().label).text_color(m.size ? t.muted : t.ansi1).child(`${m.size} file${m.size === 1 ? "" : "s"}`),
+        h_flex().id("lm-search-clear").size(20).flex_none().justify_center().items_center().rounded_full().cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_mouse_down("left", stop).on_click((_e, cx) => { this.search.set_value(""); this.query = ""; cx.notify(); }).child(icon("close", 11, t.muted)),
+      ] : []);
   }
 
   status(t, d) {
@@ -413,7 +461,7 @@ export default class LettaMemory extends View {
     const sim = d.sim, colors = NODE;
     const { k, ox, oy } = this.camera(sim);
     const X = (a) => a.x * k + ox, Y = (a) => a.y * k + oy;
-    const focus = this.hover ?? this.node;
+    const focus = this.hover ?? this.node, found = this.matches(d), flags = this.flags();
     const near = focus ? sim.neighbours.get(focus) ?? new Set([focus]) : null;
     const g = this.gsize ?? { width: 600, height: 600 };
     const lines = (links, color, width) => {
@@ -426,12 +474,13 @@ export default class LettaMemory extends View {
     const dimLinks = sim.links.filter((l) => !touching(l)), litLinks = focus ? sim.links.filter(touching) : [];
     const dots = sim.nodes.map((a) => {
       const r = Math.max(2.5, a.r * k), on = a.path === this.node, hov = a.path === this.hover;
-      const lit = !near || near.has(a.path);
+      const lit = (!found || found.has(a.path)) && (!near || near.has(a.path));
       return div().absolute().left(X(a) - r).top(Y(a) - r).w(2 * r).h(2 * r).rounded_full()
-        .bg(colors[a.kind] ?? t.foreground).opacity(lit ? (a.kind === "external" && !near ? 0.82 : 1) : 0.3)
-        .when(on || hov, (el) => el.border_2().border_color(on ? "#fdba74" : t.foreground));
+        .bg(colors[a.kind] ?? t.foreground).opacity(lit ? (a.kind === "external" && !near && !found ? 0.82 : 1) : 0.3)
+        .when(on || hov, (el) => el.border_2().border_color(on ? "#fdba74" : t.foreground))
+        .when(!on && !hov && flags.has(a.path), (el) => el.border_1().border_color(flags.get(a.path) === "high" ? t.ansi1 : "#facc15"));
     });
-    const boxLit = (b) => !near || sim.members.get(b).some((a) => near.has(a.path));
+    const boxLit = (b) => sim.members.get(b).some((a) => (!found || found.has(a.path)) && (!near || near.has(a.path)));
     const boxes = sim.boxes.map((b) => div().absolute().left(b.x * k + ox).top(b.y * k + oy).w(b.w * k).h(b.h * k).rounded(Math.max(3, 6 * k))
       .border_1().border_color(alpha(t.foreground, boxLit(b) ? 0.14 : 0.09)).bg(alpha(t.foreground, 0.015)));
     const labels = sim.boxes.map((b) => div().absolute().left(b.x * k + ox).top(b.y * k + oy - 14).max_w(Math.max(70, b.slot * k + 10)).truncate()
@@ -527,6 +576,10 @@ export default class LettaMemory extends View {
     const n = d.sim.at.get(this.node), doc = this.docs.get(`${this.agentId}:${this.node}`);
     const colors = NODE;
     const links = [...(d.sim.neighbours.get(this.node) ?? [])].filter((p) => p !== this.node);
+    const own = (this.health.get(this.agentId)?.issues ?? []).filter((i) => i.path === this.node);
+    const issueBox = own.length ? v_flex().mx(16).mt(12).px(12).py(8).gap(4).rounded(8).border_1().border_color(alpha("#facc15", 0.4)).bg(alpha("#facc15", 0.06))
+      .children(own.map((i) => h_flex().gap(8).items_start().child(div().mt(5).w(6).h(6).flex_none().rounded_full().bg(i.severity === "high" ? t.ansi1 : i.severity === "medium" ? "#facc15" : t.muted))
+        .child(div().flex_1().text_size(S().secondary).text_color(t.foreground).child(i.detail)))) : null;
     const head = h_flex().h(44).pl(14).pr(8).gap(10).items_center().border_b(1).border_color(t.border).flex_none()
       .child(div().w(10).h(10).flex_none().rounded_full().bg(colors[n?.kind] ?? t.foreground))
       .child(v_flex().flex_1().min_w(0)
@@ -543,13 +596,69 @@ export default class LettaMemory extends View {
         .hover((s) => s.text_color(t.foreground)).on_mouse_down("left", stop).on_click((_e, cx) => { this.selectNode(cx, p); cx.notify(); }).child(p))) : null;
     return v_flex().flex_1().min_h(0).child(head)
       .child(div().id(`lm-node-doc-${this.node}`).flex_1().min_h(0).overflow_y_scrollbar().child(v_flex().pb(16)
-        .children([meta.description ? div().mx(16).mt(12).px(12).py(8).rounded(8).bg(t.chrome).text_size(S().secondary).text_color(t.muted).child(meta.description) : null, refs].filter(Boolean))
+        .children([issueBox, meta.description ? div().mx(16).mt(12).px(12).py(8).rounded(8).bg(t.chrome).text_size(S().secondary).text_color(t.muted).child(meta.description) : null, refs].filter(Boolean))
         .child(div().px(16).pt(12).child(TextView.markdown(`lm-node-md-${this.node}`, body).selectable(true)))));
   }
   // ---- Files ----
 
+  // Worst non-low severity per file, for the graph's warning rings.
+  flags() {
+    const hl = this.health.get(this.agentId), m = new Map();
+    for (const i of hl?.issues ?? []) if (i.path && i.severity !== "low" && m.get(i.path) !== "high") m.set(i.path, i.severity);
+    return m;
+  }
+
+  healthView(t, d) {
+    const hl = this.health.get(this.agentId);
+    if (!hl) return v_flex().p(16).child(div().text_color(t.muted).loop("opacity", { from: 0.4, to: 1, period: 1200 }).child("Checking memory…"));
+    if (hl.error) return v_flex().p(16).gap(6).child(div().text_color(t.ansi1).child("Couldn't check memory")).child(div().text_size(S().secondary).text_color(t.muted).child(hl.error));
+    const found = this.matches(d);
+    const issues = hl.issues.filter((i) => !found || !i.path || found.has(i.path));
+    const titles = { secret: "Possible secrets", "broken-ref": "Broken links", sync: "Not saved or out of sync", size: "Size", "gone-agent": "Deleted agents still mentioned",
+      "missing-path": "Paths that no longer exist", orphan: "Hidden from the agent (no MEMORY.md index)", format: "Missing or weak descriptions" };
+    const order = Object.keys(titles), sevColor = { high: t.ansi1, medium: "#facc15", low: t.muted };
+    const coreLimit = hl.limits?.maxCoreMemoryCharacters ?? 65536, core = hl.core_characters ?? 0, ratio = Math.min(1, core / coreLimit);
+    const rows = [];
+    for (const kind of order) {
+      const list = issues.filter((i) => i.kind === kind);
+      if (!list.length) continue;
+      rows.push(h_flex().px(16).pt(12).pb(4).gap(6).items_center()
+        .child(div().text_size(S().label).font_semibold().text_color(t.muted).child(titles[kind].toUpperCase()))
+        .child(div().text_size(S().label).text_color(t.muted).child(String(list.length))));
+      list.forEach((i, n) => {
+        const openable = i.path && d.sim.at.has(i.path), chosen = this.node === i.path;
+        rows.push(h_flex().id(`lm-h-${kind}-${n}`).mx(8).px(8).py(5).gap(10).items_start().rounded(6)
+          .bg(chosen ? t.selected : alpha(t.foreground, 0))
+          .when(openable, (el) => el.cursor_pointer().hover((s) => s.bg(chosen ? t.selected : t.hover)).on_mouse_down("left", stop)
+            .on_click((_e, cx) => { this.selectNode(cx, chosen ? null : i.path); cx.notify(); }))
+          .child(div().mt(5).w(7).h(7).flex_none().rounded_full().bg(sevColor[i.severity]))
+          .child(v_flex().flex_1().min_w(0).gap(1)
+            .children([i.path ? div().truncate().font_family(mono()).text_size(S().secondary).child(i.path) : null].filter(Boolean))
+            .child(div().text_size(S().secondary).text_color(t.muted).child(i.detail))));
+      });
+    }
+    const counts = ["high", "medium", "low"].map((sv) => [sv, issues.filter((i) => i.severity === sv).length]);
+    const prompt = () => "Please tidy your memory. A checker found:\n" + issues.filter((i) => i.severity !== "low")
+      .map((i) => `- [${i.severity}] ${titles[i.kind]}${i.path ? ` — ${i.path}` : ""}: ${i.detail}`).join("\n")
+      + "\nFix what is real (update or remove stale paths, add missing descriptions, link or archive unreachable files, split oversized files, commit), and tell me what you changed and what you left on purpose.";
+    const head = v_flex().flex_none().px(16).pt(12).pb(10).gap(8).border_b(1).border_color(t.border)
+      .child(h_flex().gap(12).items_center()
+        .children(counts.map(([sv, n]) => h_flex().gap(5).items_center().child(div().w(7).h(7).rounded_full().bg(sevColor[sv])).child(div().text_size(S().label).text_color(t.muted).child(`${n} ${sv}`))))
+        .child(div().flex_1())
+        .child(h_flex().id("lm-health-copy").h(26).px(10).gap(6).items_center().rounded(6).border_1().border_color(t.border).text_size(S().label).cursor_pointer()
+          .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click((_e, cx) => { cx.write_to_clipboard(prompt()); this.copiedAt = Date.now(); cx.notify(); })
+          .child(icon("copy", 12, t.muted)).child(Date.now() - (this.copiedAt ?? 0) < 2500 ? "Copied" : "Copy cleanup request")))
+      .child(v_flex().gap(4)
+        .child(h_flex().text_size(S().label).text_color(t.muted).child(div().flex_1().child("Core memory (always in the prompt)")).child(`${core.toLocaleString()} / ${coreLimit.toLocaleString()} chars`))
+        .child(div().h(5).rounded(3).bg(t.raised).child(div().h_full().rounded(3).w(`${Math.round(ratio * 100)}%`).bg(ratio > 1 - 1e-9 ? t.ansi1 : ratio > 0.8 ? "#facc15" : HEAT))));
+    return v_flex().flex_1().min_h(0).child(head)
+      .child(rows.length ? div().id(`lm-health-${this.agentId}`).flex_1().min_h(0).overflow_y_scrollbar().child(v_flex().pb(12).children(rows))
+        : div().p(16).text_color(t.muted).child(found ? "No issues in the matching files." : "No issues found."));
+  }
+
   filesView(t, d) {
-    const files = d.tree.files.filter((f) => !HIDDEN.test(f.path) && f.path.endsWith(".md"));
+    const found = this.matches(d);
+    const files = d.tree.files.filter((f) => !HIDDEN.test(f.path) && f.path.endsWith(".md") && (!found || found.has(f.path)));
     const core = files.filter((f) => f.core), ext = files.filter((f) => !f.core);
     const list = this.fileTab === "core" ? core : ext;
     const rows = [];
@@ -562,8 +671,12 @@ export default class LettaMemory extends View {
         if (shownDir) rows.push(div().px(16).pt(10).pb(2).text_size(S().label).font_semibold().text_color(t.muted).child(shownDir));
       }
       const name = f.path.slice(f.path.lastIndexOf("/") + 1).replace(/\.md$/, "");
-      rows.push(v_flex().id(`lm-f-${f.path}`).mx(8).px(10).py(6).gap(2).rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
-        .on_mouse_down("left", stop).on_click((_e, cx) => this.open(cx, f.path))
+      const chosen = this.node === f.path;
+      rows.push(v_flex().id(`lm-f-${f.path}`).mx(8).px(10).py(6).gap(2).rounded(6).cursor_pointer()
+        .bg(chosen ? t.selected : alpha(t.foreground, 0)).hover((s) => s.bg(chosen ? t.selected : t.hover))
+        .on_mouse_down("left", stop).on_click((_e, cx) => {
+          this.selectNode(cx, chosen ? null : f.path); cx.notify();
+        })
         .child(div().truncate().font_medium().child(name))
         .children([f.description ? div().text_size(S().secondary).text_color(t.muted).child(f.description) : null].filter(Boolean)));
     }
@@ -595,7 +708,15 @@ export default class LettaMemory extends View {
   // ---- Recent memory changes ----
 
   changesView(t, d, wide) {
-    const h = d.history, orange = HEAT;
+    const h0 = d.history, orange = HEAT, found = this.matches(d);
+    // With a search, the heatmap and timeline count only changes that touched a matching file.
+    let h = h0;
+    if (found) {
+      const commits = h0.commits.filter((c) => (c.paths ?? []).some((p) => found.has(p)));
+      const counts = {};
+      for (const c of commits) { const dt = new Date(c.time * 1000); const k2 = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`; counts[k2] = (counts[k2] ?? 0) + 1; }
+      h = { ...h0, commits, counts, total: commits.length };
+    }
     const level = (n) => (n <= 0 ? null : n <= 1 ? 0.35 : n <= 3 ? 0.55 : n <= 6 ? 0.78 : 1);
     const today = new Date(`${h.today}T12:00:00`), dayMs = 86400000;
     const end = new Date(today.getTime() + (6 - today.getDay()) * dayMs);
@@ -606,20 +727,21 @@ export default class LettaMemory extends View {
     const longDay = (key) => { const [y, m, dd] = key.split("-").map(Number); return `${longMonths[m - 1]} ${dd}, ${y}`; };
     const shortDay = (key) => { const [, m, dd] = key.split("-").map(Number); return `${months[m - 1]} ${dd}`; };
     const paneW = (wide ? panelWidth() / 2 : panelWidth()) - 40;
-    const gapPx = 3, cell = Math.max(9, Math.min(17, Math.floor((paneW - 40) / WEEKS) - gapPx)), cols = [], monthLabels = [];
+    // Cells are wider than tall (about half their width): a low strip that is still easy to click.
+    const gapPx = 3, cell = Math.max(9, Math.min(17, Math.floor((paneW - 40) / WEEKS) - gapPx)), cellH = Math.max(6, Math.round(cell * 0.55)), rowGap = 2, cols = [], monthLabels = [];
     let lastMonth = -1;
     for (let c = 0; c < WEEKS; c++) {
       const first = new Date(start.getTime() + c * 7 * dayMs);
       const m = first.getMonth();
       if (m !== lastMonth && c < WEEKS - 2) monthLabels.push(div().absolute().top(0).left(c * (cell + gapPx)).whitespace_nowrap().text_size(S().tiny).text_color(t.muted).child(months[m]));
       lastMonth = m;
-      cols.push(v_flex().gap(gapPx).flex_none().children(Array.from({ length: 7 }, (_, r) => {
+      cols.push(v_flex().gap(rowGap).flex_none().children(Array.from({ length: 7 }, (_, r) => {
         const dt = new Date(first.getTime() + r * dayMs);
         const key = iso(dt), n = dt > today ? -1 : h.counts[key] ?? 0, a = level(n);
-        if (n < 0) return div().w(cell).h(cell);
+        if (n < 0) return div().w(cell).h(cellH);
         const picked = this.day === key;
         // Hover tells the count; a click shows only that day's changes, a second click shows all again.
-        return div().id(`lm-day-${key}`).w(cell).h(cell).rounded(2).bg(a ? alpha(orange, a) : t.raised).cursor_pointer()
+        return div().id(`lm-day-${key}`).w(cell).h(cellH).rounded(1).bg(a ? alpha(orange, a) : t.raised).cursor_pointer()
           .when(picked, (el) => el.border_2().border_color(t.foreground))
           .hover((st) => st.border_1().border_color(alpha(t.foreground, 0.6)))
           .on_hover((inside, cx) => {
@@ -631,10 +753,12 @@ export default class LettaMemory extends View {
           .on_click((_e, cx) => { this.day = this.day === key ? null : key; cx.notify(); });
       })));
     }
-    const dayLabels = v_flex().w(30).gap(gapPx).flex_none().children(["", "Mon", "", "Wed", "", "Fri", ""].map((l) => div().h(cell).flex().items_center().text_size(S().tiny).text_color(t.muted).child(l)));
+    // Day names are taller than a row now, so they sit on their row's centre and overflow it.
+    const dayLabels = div().relative().w(30).h(7 * cellH + 6 * rowGap).flex_none().children([[1, "Mon"], [3, "Wed"], [5, "Fri"]].map(([r, l]) =>
+      div().absolute().left(0).top(r * (cellH + rowGap) + cellH / 2 - 6).h(12).flex().items_center().whitespace_nowrap().text_size(S().tiny).text_color(t.muted).child(l)));
     const tip = this.heatTip ? (() => {
       const { key, n, c, r } = this.heatTip, text = `${n} change${n === 1 ? "" : "s"} on ${longDay(key)}`;
-      const w = text.length * 6.6 + 20, x = 30 + c * (cell + gapPx) + cell / 2 - w / 2, y = 14 + 4 + r * (cell + gapPx) - 32;
+      const w = text.length * 6.6 + 20, x = 30 + c * (cell + gapPx) + cell / 2 - w / 2, y = 14 + 4 + r * (cellH + rowGap) - 32;
       return h_flex().absolute().left(Math.max(0, Math.min(x, 30 + WEEKS * (cell + gapPx) - w))).top(y).w(w).h(26).justify_center().items_center()
         .rounded(6).bg(t.foreground).text_size(S().label).text_color(t.background).whitespace_nowrap().child(text);
     })() : null;
@@ -642,9 +766,9 @@ export default class LettaMemory extends View {
       .child(div().relative().h(14).ml(30).w(WEEKS * (cell + gapPx)).children(monthLabels))
       .child(h_flex().child(dayLabels).child(h_flex().gap(gapPx).children(cols)))
       .child(h_flex().pt(4).items_center().text_size(S().label).text_color(t.muted)
-        .child(div().flex_1().child(`${h.total} changes in the last 6 months`))
+        .child(div().flex_1().child(found ? `${h.total} changes to ${found.size} matching file${found.size === 1 ? "" : "s"}` : `${h.total} changes in the last 6 months`))
         .child(div().pr(6).child("Less"))
-        .child(h_flex().gap(3).children([null, 0.35, 0.55, 0.78, 1].map((a) => div().w(cell).h(cell).rounded(2).bg(a ? alpha(orange, a) : t.raised))))
+        .child(h_flex().gap(3).children([null, 0.35, 0.55, 0.78, 1].map((a) => div().w(cell).h(cellH).rounded(1).bg(a ? alpha(orange, a) : t.raised))))
         .child(div().pl(6).child("More")))
       .children([tip].filter(Boolean));
     const dayKey = (secs) => iso(new Date(secs * 1000));
@@ -679,14 +803,15 @@ export default class LettaMemory extends View {
         .size_full().on_item_click((key, cx) => this.pickCommit(cx, key)))
       .child(Scrollbar.vertical(listId).absolute().inset_0());
     const detailOpen = Boolean(this.commit);
-    const narrowDetail = !wide && detailOpen;
+    const twoCol = (wide ? panelWidth() / 2 : panelWidth()) >= TWO_COL;
+    const narrowDetail = !twoCol && detailOpen;
     const head = h_flex().h(40).px(14).gap(8).items_center().flex_none()
       .children([narrowDetail ? h_flex().id("lm-c-back").size(24).justify_center().items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
         .on_mouse_down("left", stop).on_click((_e, cx) => { this.commit = null; cx.notify(); }).child(icon("back", 14, t.muted)) : null].filter(Boolean))
       .child(div().flex_1().font_semibold().child("Recent memory changes"))
       .child(div().text_size(S().label).text_color(t.muted).child(d.tree.kind === "cloud" ? "server" : "local"));
     if (narrowDetail) return v_flex().flex_1().min_h(0).child(head).child(this.commitDetail(t));
-    const lower = wide
+    const lower = twoCol
       ? h_flex().flex_1().min_h(0).border_t(1).border_color(t.border)
         .child(v_flex().w(200).flex_none().h_full().bg(t.chrome).border_r(1).border_color(t.border).children([chip].filter(Boolean)).child(list))
         .child(v_flex().flex_1().min_w(0).h_full().child(detailOpen ? this.commitDetail(t) : div().p(16).text_color(t.muted).child("Pick a change to see what it did.")))
