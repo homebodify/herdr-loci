@@ -1,5 +1,7 @@
 # Loci
 
+![Loci](preview.png)
+
 A [Herdr](https://herdr.dev) layout with a **Memory** panel for [Letta](https://letta.com) agents.
 Click **Memory** in the tab bar and a panel opens beside your terminals with what the Letta web
 app's memory page shows, drawn natively in Herdr:
@@ -26,8 +28,6 @@ app's memory page shows, drawn natively in Herdr:
 
 The panel is read-only. The name comes from the *method of loci*: memories kept in rooms of a
 memory palace, like files kept in the graph's boxes.
-
-![Loci](preview.png)
 
 ## What Loci adds to Letta's memory page
 

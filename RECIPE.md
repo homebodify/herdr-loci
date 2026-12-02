@@ -17,9 +17,11 @@ Memory page of Letta's web app; the core/external rule follows letta-code's `mem
 - **Memory panel**: a right-hand column, 1000px by default (min 340, max 1700), hidden until the
   button is pressed. Background `canvas`; content in rounded cards (radius 10, 1px `border`).
   - **Header**: brain icon; an agent pill (name, `local`/`cloud`, chevron) that opens a dropdown;
-    a pill with the machine name; refresh and close icons.
+    a pill with the machine name; on the right a "Search memory" input, refresh and close icons.
   - **Tabs**: "<Agent>'s memory" / "Shared memory" (underline on the chosen one); on the right a
-    Graph / Files switch (plus Changes when the panel is narrower than 860px).
+    Graph / Files / Health switch ("Health N" counts the issues that are not low severity).
+  - **Arrangement**: at 960px and wider the left card (graph/files/health) and the right card
+    (changes) sit side by side; narrower, they stack: left card on top (40%), changes below (60%).
   - **Left card, Graph**: boxes (rounded 3–6px, 1px border at 14% foreground) labelled in
     uppercase 8–9px muted text above them; one per group: `skills`, each external folder, and
     each core file. Big groups sit in the middle, small ones ring around them. Dots inside:
@@ -28,7 +30,14 @@ Memory page of Letta's web app; the core/external rule follows letta-code's `mem
     Map) with `+`, `−`, `Fit` buttons.
   - **Left card, Files**: a Core (n) / External (n) switch and a list of file names (medium
     weight) with their descriptions (muted), grouped by folder.
-  - **Right card, Recent memory changes**: title; a 26-week heatmap (cells 9–17px, 3px gap,
+  - **Left card, Health**: a list of issues, worst first (possible secrets, broken `[[links]]`,
+    uncommitted or out-of-sync memory, files over Letta Code's size limits, mentions of deleted
+    agents, paths gone from the machine, files hidden by Letta's index rule, missing
+    descriptions), each with its file; a "Copy cleanup request" button (copy icon, 26px high);
+    a "Core memory (always in the prompt)" line with `used / limit chars`. Flagged files get a
+    warning ring on their dot in the graph.
+  - **Right card, Recent memory changes**: title; a 26-week heatmap (cells about half as tall as
+    wide, 3px gap,
     month labels above, Mon/Wed/Fri left) in `#f97316` at 35/55/78/100% for 1/≤3/≤6/more
     changes, `raised` for none; "N changes in the last 6 months" and a Less→More legend. Below,
     two columns: a 200px timeline (rail, gray dots, a red ring on the chosen change; subject and
@@ -53,6 +62,13 @@ Memory page of Letta's web app; the core/external rule follows letta-code's `mem
   markdown body); clicking empty space or ✕ brings the changes back.
 - Heatmap: hovering a day shows "N changes on Month D, YYYY"; clicking filters the timeline to
   that day and shows a chip "Mon D · N changes ✕"; clicking the day again or ✕ clears it.
+- Search: typing narrows the whole panel at once (file name, path, description): only matching
+  dots stay lit, Files lists only matches, and the timeline keeps only the changes that touched
+  them. Clearing the input brings everything back.
+- Health runs in the background after the agent's data arrives. Opening a flagged file shows its
+  issues in a yellow box above the file. "Copy cleanup request" puts a ready-made request on the
+  clipboard for the agent to fix its own memory; the panel never edits memory itself.
+- When stacked, a file picked in the graph or Files opens in the changes card below it.
 - Clicking a change shows its diff. Agent statuses (working/blocked/done/idle) are not shown here.
 - The dropdown closes on a press outside it or on choosing an agent.
 
@@ -71,7 +87,7 @@ Memory page of Letta's web app; the core/external rule follows letta-code's `mem
   `uniform_list` + `Scrollbar` for the timeline, `TextView.markdown` for files, `on_scroll_wheel`,
   `on_mouse_down/move/up`, `on_mouse_down_out`, `cx.write_to_clipboard`.
 - **Helper** `helper/letta-memview` (Python 3 stdlib, run on the agents' machine): `agents`,
-  `tree`, `read`, `history`, `diff`, `graph`, `overview` (JSON). Reads Letta Code memory folders;
+  `tree`, `read`, `history`, `diff`, `graph`, `overview`, `health` (JSON). Reads Letta Code memory folders;
   cloud agents through their git clones at `origin/main`.
 
 ## Watch out
@@ -97,3 +113,5 @@ Memory page of Letta's web app; the core/external rule follows letta-code's `mem
   path, clicking a dot shows the file on the right, clicking empty space restores the changes.
 - The heatmap total matches `git log --since=183.days --first-parent | grep -c ^commit` for that
   agent; clicking a day filters the timeline; a change shows its diff with line numbers.
+- Typing in Search dims non-matching dots and shortens Files and the timeline; Health lists issues
+  and rings the flagged dots; below 960px the cards stack.

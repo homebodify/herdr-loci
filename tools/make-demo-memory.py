@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Build a fictional Letta-style memory repo with six months of history, for screenshots and tests.
 
-Usage: make-demo-memory.py <dir> [--name Demo] [--seed 7] [--scale 1.0] [--issues]
+Usage: make-demo-memory.py <dir> [--name Demo] [--seed 7] [--scale 1.0] [--rich] [--issues]
 
 --scale   more or fewer files and commits (0.3 = a small agent)
+--rich    extra core files and folders (decisions, people, experiments, meetings) for a busy graph
 --issues  plant problems for the Health view: a broken link, a missing description, an
           oversized file, a mention of a deleted agent, a gone local path, an unindexed folder
           and an uncommitted edit
@@ -32,6 +33,20 @@ REFERENCE = ["research-notes", "checklists", "type-scale", "color-notes", "brows
 PROJECTS = ["garden-app", "reading-log", "trail-map", "recipe-box", "budget-sketch", "habit-board"]
 SKILLS = ["usability-test", "wireframe", "spec-review", "copy-edit", "color-audit", "icon-search", "prototype-build",
           "interview-synthesis", "journey-map", "persona-draft", "a11y-check", "motion-pass"]
+# --rich: more core files and external folders, for a busy preview graph.
+RICH_CORE = {
+    "goals.md": "---\nname: goals\ndescription: What the designer is aiming for this season.\n---\n\nShip [[projects/garden-app]] beta. See [[decisions/MEMORY]].\n",
+    "voice.md": "---\nname: voice\ndescription: How Demo sounds in replies and docs.\n---\n\nCalm and short. See [[style]] and [[reference/naming]].\n",
+    "team.md": "---\nname: team\ndescription: Who the designer works with, by role.\n---\n\nSee [[people/MEMORY]].\n",
+}
+RICH_EXT = {
+    "decisions": ["card-grid", "dark-mode", "nav-tabs", "offline-first", "photo-upload", "reminders", "sharing",
+                  "sync-model", "tag-colors", "week-view"],
+    "people": ["researcher", "engineer", "pm", "illustrator", "tester-a", "tester-b", "tester-c"],
+    "experiments": ["swipe-to-water", "voice-notes", "plant-id", "streaks", "map-pins", "calm-mode", "big-type",
+                    "one-tap-log"],
+    "meetings": ["kickoff", "crit-1", "crit-2", "review-aug", "review-sep", "retro-oct", "planning-nov"],
+}
 WORDS = "layout spacing contrast flow onboarding search filters cards empty states errors forms tables icons type scale motion".split()
 
 
@@ -64,17 +79,20 @@ def main(argv):
     opt = lambda k, d: argv[argv.index(k) + 1] if k in argv else d
     root, name = argv[0], opt("--name", "Demo")
     rng, scale, issues = random.Random(int(opt("--seed", "7"))), float(opt("--scale", "1")), "--issues" in argv
+    rich = "--rich" in argv
     os.makedirs(root, exist_ok=True)
     subprocess.run(["git", "-C", root, "init", "-q"], check=True)
-    files = list(CORE)
+    core = {**CORE, **(RICH_CORE if rich else {})}
+    files = list(core)
     pick = lambda xs: xs[: max(2, int(len(xs) * scale))]
-    ext = [f"reference/{n}.md" for n in pick(REFERENCE)] + [f"projects/{n}.md" for n in pick(PROJECTS)]
+    folders = {"reference": REFERENCE, "projects": PROJECTS, **(RICH_EXT if rich else {})}
+    ext = [f"{f}/{n}.md" for f, names in folders.items() for n in pick(names)]
     skills = [f"skills/{n}/SKILL.md" for n in pick(SKILLS)]
     start = time.time() - 182 * 86400
-    for fname, text in CORE.items():
+    for fname, text in core.items():
         write(root, fname, text.replace("Demo", name))
     # Each folder gets its MEMORY.md index, so Letta would show its files to the agent.
-    for folder in ("reference", "projects"):
+    for folder in folders:
         listed = [p for p in ext if p.startswith(folder + "/")]
         write(root, f"{folder}/MEMORY.md", f"# {folder.title()}\n\n" + "\n".join(f"- [[{p[:-3]}]]" for p in listed) + "\n")
     commit(root, "memory: start", time.strftime("%Y-%m-%dT10:00:00", time.localtime(start)))
@@ -87,8 +105,8 @@ def main(argv):
             path = rng.choice(pool + files)
             stem = path.rsplit("/", 2)[-2] if path.endswith("SKILL.md") else os.path.basename(path)[:-3]
             links = [p[:-3] for p in rng.sample(ext + skills + files, 2)]
-            if path in CORE:
-                write(root, path, CORE[path] + body(rng, stem, links))
+            if path in core:
+                write(root, path, core[path] + body(rng, stem, links))
             else:
                 desc = f"{stem.replace('-', ' ')} notes for prototype work."
                 write(root, path, f"---\nname: {stem}\ndescription: {desc[0].upper() + desc[1:]}\n---\n\n" + body(rng, stem, links))
