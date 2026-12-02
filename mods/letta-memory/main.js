@@ -187,6 +187,11 @@ export default class LettaMemory extends View {
         else if (c === "picker") this.picking = !this.picking;
         else if (c.startsWith("search:")) { this.search.set_value(c.slice(7)); this.query = c.slice(7); }
         else if (c === "search-clear") { this.search.set_value(""); this.query = ""; }
+        else if (c.startsWith("health-open:") && d) {
+          const want = c.slice(12), hl = this.health.get(this.agentId);
+          const i = (hl?.issues ?? []).filter((x) => x.path && d.sim.at.has(x.path)).find((x) => x.kind === want || x.path === want);
+          if (i) this.selectNode(cx, i.path);
+        }
         else if (c.startsWith("agent:")) { const a = [...this.agents, ...this.subagents].find((x) => x.name === c.slice(6)); if (a) this.pick(a.id, cx); }
         else if (c === "subagents") this.showSubagents = !this.showSubagents;
         else if ((c === "pick-day" || c === "hover-day") && d) {

@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Build a fictional Letta-style memory repo with six months of history, for screenshots and tests.
 
-Usage: make-demo-memory.py <dir>
+Usage: make-demo-memory.py <dir> [--name Demo] [--seed 7] [--scale 1.0] [--issues]
+
+--scale   more or fewer files and commits (0.3 = a small agent)
+--issues  plant problems for the Health view: a broken link, a missing description, an
+          oversized file, a mention of a deleted agent, a gone local path, an unindexed folder
+          and an uncommitted edit
 
 Everything in it is made up: an agent called "Demo" that helps a fictional designer. Files follow
 the memfs-v2 layout (root MEMORY.md, core files at the root, external files in folders, skills in
@@ -56,22 +61,29 @@ def commit(root, msg, when):
 def main(argv):
     if not argv:
         raise SystemExit(__doc__)
-    root, rng = argv[0], random.Random(7)
+    opt = lambda k, d: argv[argv.index(k) + 1] if k in argv else d
+    root, name = argv[0], opt("--name", "Demo")
+    rng, scale, issues = random.Random(int(opt("--seed", "7"))), float(opt("--scale", "1")), "--issues" in argv
     os.makedirs(root, exist_ok=True)
     subprocess.run(["git", "-C", root, "init", "-q"], check=True)
     files = list(CORE)
-    ext = [f"reference/{n}.md" for n in REFERENCE] + [f"projects/{n}.md" for n in PROJECTS]
-    skills = [f"skills/{n}/SKILL.md" for n in SKILLS]
+    pick = lambda xs: xs[: max(2, int(len(xs) * scale))]
+    ext = [f"reference/{n}.md" for n in pick(REFERENCE)] + [f"projects/{n}.md" for n in pick(PROJECTS)]
+    skills = [f"skills/{n}/SKILL.md" for n in pick(SKILLS)]
     start = time.time() - 182 * 86400
-    for name, text in CORE.items():
-        write(root, name, text)
+    for fname, text in CORE.items():
+        write(root, fname, text.replace("Demo", name))
+    # Each folder gets its MEMORY.md index, so Letta would show its files to the agent.
+    for folder in ("reference", "projects"):
+        listed = [p for p in ext if p.startswith(folder + "/")]
+        write(root, f"{folder}/MEMORY.md", f"# {folder.title()}\n\n" + "\n".join(f"- [[{p[:-3]}]]" for p in listed) + "\n")
     commit(root, "memory: start", time.strftime("%Y-%m-%dT10:00:00", time.localtime(start)))
     pool = ext + skills
     verbs = ["add", "update", "trim", "link", "rewrite", "record", "fix"]
     for day in range(1, 182):
         # Busy weeks and quiet weeks, like real work.
         busy = 0.55 if (day // 14) % 3 else 0.15
-        for _ in range(rng.randint(1, 5) if rng.random() < busy else 0):
+        for _ in range(rng.randint(1, max(1, int(5 * scale))) if rng.random() < busy * min(1, scale + 0.3) else 0):
             path = rng.choice(pool + files)
             stem = path.rsplit("/", 2)[-2] if path.endswith("SKILL.md") else os.path.basename(path)[:-3]
             links = [p[:-3] for p in rng.sample(ext + skills + files, 2)]
@@ -82,6 +94,18 @@ def main(argv):
                 write(root, path, f"---\nname: {stem}\ndescription: {desc[0].upper() + desc[1:]}\n---\n\n" + body(rng, stem, links))
             when = time.strftime("%Y-%m-%dT%H:%M:00", time.localtime(start + day * 86400 + rng.randint(9, 19) * 3600))
             commit(root, f"{rng.choice(verbs)}: {stem.replace('-', ' ')}", when)
+    if issues:
+        day = time.strftime("%Y-%m-%dT16:00:00", time.localtime(time.time() - 2 * 86400))
+        write(root, "reference/checklists.md", open(os.path.join(root, "reference/checklists.md")).read()
+              + "\nSee also [[reference/old-style-guide]] and ~/Projects/garden-app-v1/notes.\n")
+        write(root, "reference/handoff.md", "# Handoff\n\nNo frontmatter here yet.\n")
+        write(root, "reference/research-notes.md", open(os.path.join(root, "reference/research-notes.md")).read()
+              + "\n".join("- interview note " + " ".join(rng.choice(WORDS) for _ in range(12)) for _ in range(420)) + "\n")
+        write(root, "projects/garden-app.md", open(os.path.join(root, "projects/garden-app.md")).read()
+              + "\nHanded over by agent-local-00000000-0000-4000-8000-000000000000 (since deleted).\n")
+        write(root, "notes/scratch.md", "---\nname: scratch\ndescription: Loose notes that never got an index.\n---\n\n- try a darker card style\n")
+        commit(root, "record: handoff, research and loose notes", day)
+        write(root, "style.md", open(os.path.join(root, "style.md")).read() + "\n- Prefer sentence case in buttons.\n")
     print(root)
 
 

@@ -100,14 +100,14 @@ def list_agents():
         out.append({"id": d, "name": name, "kind": "cloud", "dir": mem, "subagent": False, "parent": None})
     save_cache("names.json", names)
     # Extra memory folders (any git repo laid out like Letta memory), from
-    # ~/.config/letta-memview/extra.json: [{"name": "...", "path": "..."}]. Shown as local agents.
+    # ~/.config/letta-memview/extra.json: [{"name", "path", optional "kind", "subagent", "parent"}].
     try:
         with open(os.path.join(HOME, ".config/letta-memview/extra.json")) as f:
             for e in json.load(f):
                 path = os.path.expanduser(e["path"])
                 if os.path.isdir(path):
-                    out.append({"id": "extra-" + e["name"].lower().replace(" ", "-"), "name": e["name"], "kind": "local",
-                                "dir": path, "subagent": False, "parent": None})
+                    out.append({"id": "extra-" + e["name"].lower().replace(" ", "-"), "name": e["name"], "kind": e.get("kind", "local"),
+                                "dir": path, "subagent": bool(e.get("subagent")), "parent": e.get("parent")})
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return out

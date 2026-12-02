@@ -29,6 +29,55 @@ memory palace, like files kept in the graph's boxes.
 
 ![Loci](preview.png)
 
+## What Loci adds to Letta's memory page
+
+Letta's web app shows one agent's memory at a time, in a browser. Loci puts that view inside
+Herdr, next to the terminals where your agents work, and adds a few things the web page doesn't
+have. The clips below are a demo window with made-up agents (Sage, Atlas, Juniper) and projects.
+
+### Search the whole memory at once
+
+Type in the search box and the panel narrows everywhere together: only matching dots stay lit in
+the graph, the Files list keeps the matches, and the heatmap and timeline count only the changes
+that touched them.
+
+![Search](docs/media/search.gif)
+
+[Video (MP4)](docs/media/search.mp4)
+
+### Memory health check
+
+Loci checks the memory the way Letta Code's own rules see it and lists what needs tidying: broken
+`[[links]]`, files over Letta's size limits, uncommitted or out-of-sync memory, mentions of agents
+that were deleted, paths that are gone, files hidden from the agent because a folder has no
+`MEMORY.md`, missing descriptions and anything that looks like a secret. Click an issue to open
+the file with the problem shown above it; flagged files get a ring in the graph. "Copy cleanup
+request" hands the list to the agent, so the agent fixes its own memory.
+
+![Health](docs/media/health.gif)
+
+[Video (MP4)](docs/media/health.mp4)
+
+### Fits beside your terminals
+
+The panel is a resizable column in your Herdr window. At 960px and wider the graph and the
+changes sit side by side; narrower, they stack, so whatever you pick in the graph or Files opens
+right underneath.
+
+![Resizing](docs/media/resize.gif)
+
+[Video (MP4)](docs/media/resize.mp4)
+
+### Every agent on the machine, helpers folded away
+
+Switch between all the Letta Code agents on a machine (or on another machine connected to Herdr)
+from one dropdown, with your pinned ones first. Letta Code's own subagents stay in a folded
+section that says whose helper each one is and when its memory last changed.
+
+![Agents](docs/media/agents.gif)
+
+[Video (MP4)](docs/media/agents.mp4)
+
 ## Who it's for
 
 Loci is for people who run [Letta Code](https://github.com/letta-ai/letta-code) agents with its
@@ -87,6 +136,15 @@ For `keys.json` or scripting (`herdr-app do letta-memory.<command>`): `next-agen
 `picker`, `subagents`, `agent:<name>`, `search:<text>`, `search-clear`, `width:<px>`, `graph`, `files`, `health`, `open-first`, `back`, `select-node`,
 `hover-node`, `clear`, `first-commit`, `pick-day`, `hover-day`, `zoom-in`, `zoom-out`, `fit`,
 `refresh`.
+
+## Making the demo media
+
+The clips come from a separate Herdr window with its own home and herdr-core, so no real
+workspace shows up: `tools/make-demo-memory.py` builds fictional agents (with `--issues` for the
+Health clip), `~/.config/letta-memview/extra.json` in that home lists them, and
+`tools/record-demo.sh <name> <seconds> tools/demo-drivers/<name>.sh docs/media` captures
+`herdr-app shot` frames while a driver script runs mod commands, then writes the MP4 and GIF
+(ffmpeg).
 
 ## Notes
 
