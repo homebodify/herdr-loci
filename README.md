@@ -18,6 +18,19 @@ memory palace, like files kept in the graph's boxes.
 
 ![Loci](preview.png)
 
+## Who it's for
+
+Loci is for people who run [Letta Code](https://github.com/letta-ai/letta-code) agents with its
+git-backed memory filesystem (MemFS), and who use [Herdr](https://herdr.dev). It reads the memory
+folders Letta Code keeps on disk:
+
+- **local agents** (Letta Code's local backend): `~/.letta/lc-local-backend/memfs/<agent>/memory`;
+- **Letta Cloud agents** that Letta Code has cloned locally: `~/.letta/agents/<agent>/memory`.
+
+Agents without such a folder on the machine (for example Letta agents used only through the API
+or the web app, with no MemFS clone) don't appear. Needs Python 3 and git on that machine, and the
+Herdr desktop app.
+
 ## How it works
 
 - `mods/letta-memory/` is the Herdr mod (gpui-kit JavaScript). It runs `letta-memview` on the
@@ -69,6 +82,21 @@ For `keys.json` or scripting (`herdr-app do letta-memory.<command>`): `next-agen
 - Herdr's app zoom (`settings.zoom`) scales what a mod draws while sizes and pointer positions
   arrive unscaled; the graph divides both by the zoom.
 - Not yet: editing and saving memory, Shared memory contents.
+
+## Credits
+
+- The design follows the **Memory page of Letta's web app** (chat.letta.com): the agent's memory as
+  a graph of core, external and skill files with grouped boxes and reference lines, the "Recent
+  memory changes" heatmap, commit timeline and diff view. Loci redraws it natively in Herdr from
+  local files; colors and the force layout are its own.
+- How memory is read follows **[letta-code](https://github.com/letta-ai/letta-code)**
+  (Apache-2.0): the core/external rule (`isCoreMemoryPath` / `detectMemoryFormat` in
+  `src/agent/memory-format.ts`) and the git-history approach of its built-in memory viewer
+  (`src/web/generate-memory-viewer.ts`). No letta-code source is copied; the logic is
+  re-implemented in `helper/letta-memview`.
+- Built on [Herdr](https://herdr.dev)'s mod API (gpui-kit) and shared-layout format.
+
+Loci is an independent project and is not affiliated with or endorsed by Letta or Herdr.
 
 ## License
 

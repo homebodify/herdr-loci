@@ -3,6 +3,9 @@
 Herdr's main layout with a **Memory** button at the right of the tab bar. It opens a wide panel
 beside the terminals that shows a Letta agent's memory the way the Letta web app does: a living
 graph of its memory files, a reader, and a heatmap and timeline of how the memory changed.
+For [Letta Code](https://github.com/letta-ai/letta-code) users: it reads the git-backed memory
+folders (MemFS) Letta Code keeps on the machine that runs the agents. The design follows the
+Memory page of Letta's web app; the core/external rule follows letta-code's `memory-format`.
 
 ![Loci](preview.png)
 
