@@ -1,0 +1,738 @@
+// Letta memory beside your agents, after chat.letta.com's memory page: pick an agent, see its
+// memory as a graph or a file list, and its recent memory changes (a heatmap, the commit list and
+// each commit's diff). Read-only. Data comes from `letta-memview` on the machine that holds the
+// agents (props.on), through exec's `on`, so a window on another computer shows the same memory.
+// Roles (props.role): the panel (default); "toggle", the tab-bar button that shows or hides the
+// layout's "letta-memory-panel" node.
+import { View, div, svg, PathBuilder, uniform_list } from "gpui-kit";
+import { createSim, step, collide, pin, ALPHA_MIN } from "./force.js";
+import { v_flex, h_flex, TextView, Scrollbar } from "gpui-base";
+import { exec, run, machines, shared, setShared, theme, settings, layout, nextCommand, props as blockProps } from "herdr";
+
+const PANEL = "letta-memory-panel";
+const PICKED = "lettaMemory.agent.v1";
+const PATHS = 'PATH="$HOME/.local/bin:$PATH"; export PATH';
+const WIDE = 860; // panel width at which the graph/files and the changes sit side by side
+const WEEKS = 26;
+const HEAT = "#f97316"; // the heatmap's orange, the same in every theme
+// Graph dots in the same warm family: core files orange, skills amber, external files warm white.
+const NODE = { core: "#f97316", skill: "#f5b84a", external: "#e6ddd1" };
+const HIDDEN = /^(\.letta\/|\.gitignore$|.*\.DS_Store$)/;
+const isText = (path) => /\.(md|txt|json|ts|js|mjs|py|sh|ya?ml|toml)$/i.test(path) || !/\.[^/]+$/.test(path);
+
+function S() {
+  const b = Number(settings().ui_font_size) || 13;
+  return { title: b + 1, body: b + 0.5, secondary: b - 0.5, label: b - 1, tiny: Math.max(8, b - 5) };
+}
+const mono = () => settings().font_family || "Menlo";
+const icon = (name, size, color) => svg(`mods/letta-memory/icons/${name}.svg`).size(size).flex_none().text_color(color);
+const stop = (_e, cx) => cx.stop_propagation();
+const later = (cx, fn) => cx.spawn(async (cx) => { await cx.sleep(0); return fn(cx); });
+const alpha = (c, a) => (/^#[0-9a-f]{6}$/i.test(c) ? c + Math.round(a * 255).toString(16).padStart(2, "0") : c);
+
+function find(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) { const f = find(child, id); if (f) return f; }
+  return null;
+}
+// Herdr's own zoom (settings.zoom) scales what a mod draws, but sizes and pointer positions
+// arrive unscaled: divide them by this to get the units left()/top() use.
+const appZoom = () => Number(settings().zoom) || 1;
+const panelWidth = () => Number(find(layout(), PANEL)?.size?.px) || 960;
+// Where the agents live: the panel block's props.on names a machine connected to Herdr (`hc machine
+// ls`); when it isn't connected (e.g. this window runs on that machine), or no name is set, this
+// computer. props.pinned lists agent names shown first, under "Pinned".
+const hostOn = () => { const on = blockProps()?.on; return on && machines().some((m) => m.name === on) ? on : null; };
+const pinnedNames = () => (Array.isArray(blockProps()?.pinned) ? blockProps().pinned : []);
+
+async function memview(args) {
+  const r = await exec("sh", ["-c", `${PATHS}\nexec letta-memview "$@"`, "letta-memview", ...args], { on: hostOn(), timeout: 60000 });
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout || "letta-memview failed").trim().split("\n").pop());
+  return r.stdout;
+}
+
+function splitFrontmatter(text) {
+  if (!text.startsWith("---")) return { meta: {}, body: text };
+  const end = text.indexOf("\n---", 3);
+  if (end < 0) return { meta: {}, body: text };
+  const meta = {};
+  for (const line of text.slice(3, end).split("\n")) {
+    const m = line.match(/^(\w+):\s*(.*)$/);
+    if (m) meta[m[1]] = m[2].replace(/^["']|["']$/g, "");
+  }
+  return { meta, body: text.slice(text.indexOf("\n", end + 1) + 1) };
+}
+
+const ago = (secs) => {
+  if (!secs) return "";
+  const d = Date.now() / 1000 - secs;
+  if (d < 3600) return `${Math.max(1, Math.round(d / 60))} minutes ago`;
+  if (d < 86400) return `${Math.round(d / 3600)} hours ago`;
+  if (d < 86400 * 14) return `${Math.round(d / 86400)} days ago`;
+  if (d < 86400 * 60) return `${Math.round(d / 86400 / 7)} weeks ago`;
+  return `${Math.round(d / 86400 / 30)} months ago`;
+};
+const groupLabel = (g) => g.replace(/[-_]/g, " ").toUpperCase();
+
+// ---- The tab-bar button ----
+
+function toggle(side) {
+  const t = theme(), node = find(layout(), PANEL), on = node && !node.hidden;
+  return h_flex().size_full().when(side === "left", (el) => el.pl(10)).when(side !== "left", (el) => el.pr(6)).items_center().bg(t.chrome).border_b(1).border_color(t.border)
+    .child(h_flex().id("toggle-letta-memory").h(26).px(8).gap(5).flex_none().items_center().rounded(6)
+      .text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
+      .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
+      .on_click(() => run("layout.toggle", { id: PANEL }))
+      .child(icon("mark", 15, on ? t.foreground : t.muted)).child("Memory"));
+}
+
+// A row of text tabs with a line under the chosen one.
+function tabs(t, id, options, value, onPick) {
+  return h_flex().flex_none().gap(16).items_end().children(options.map(([k, label]) => {
+    const on = k === value;
+    return div().id(`${id}-${k}`).h(30).flex().items_center().border_b(2).border_color(on ? t.foreground : alpha(t.foreground, 0))
+      .text_size(S().body).text_color(on ? t.foreground : t.muted).when(on, (el) => el.font_semibold()).cursor_pointer()
+      .hover((s) => s.text_color(t.foreground)).on_mouse_down("left", stop).on_click((_e, cx) => onPick(k, cx)).child(label);
+  }));
+}
+
+// A small switch of pills; the picked one sits raised.
+function pills(t, id, options, value, onPick) {
+  return h_flex().id(id).flex_none().p(2).gap(2).rounded(7).bg(t.chrome).border_1().border_color(t.border).children(options.map(([k, label, ic]) => {
+    const on = k === value;
+    return h_flex().id(`${id}-${k}`).h(24).px(8).gap(5).items_center().rounded(5).bg(on ? t.raised : t.chrome).text_size(S().label)
+      .text_color(on ? t.foreground : t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground)).on_mouse_down("left", stop)
+      .on_click((_e, cx) => onPick(k, cx)).children([ic ? icon(ic, 12, on ? t.foreground : t.muted) : null, div().child(label)].filter(Boolean));
+  }));
+}
+
+// One line of a markdown diff, lightly highlighted like the web view: headings and list markers in
+// the accent red, [link] and [[reference]] text in purple with dim brackets.
+function markdownLine(t, text, removed) {
+  const base = removed ? t.muted : alpha(t.foreground, 0.92), mark = t.ansi1, link = t.ansi5, dim = t.muted;
+  if (!text) return div().child(" ");
+  if (/^#{1,6} /.test(text)) return div().text_color(removed ? dim : mark).child(text);
+  const parts = [];
+  const m = text.match(/^(\s*(?:[-*+]|\d+\.) )/);
+  const rest = m ? text.slice(m[1].length) : text;
+  const re = /(\[\[)([^\]]+)(\]\])|(\[)([^\]\[]+)(\])(?!\()/g;
+  let last = 0, r;
+  while ((r = re.exec(rest))) {
+    if (r.index > last) parts.push([rest.slice(last, r.index), base]);
+    const [open, inner, close] = r[1] ? [r[1], r[2], r[3]] : [r[4], r[5], r[6]];
+    parts.push([open, dim], [inner, removed ? dim : link], [close, dim]);
+    last = r.index + r[0].length;
+  }
+  if (last < rest.length) parts.push([rest.slice(last), base]);
+  // Plain text wraps inside one block; with links the pieces flow and each can still wrap.
+  const body = parts.length === 1
+    ? div().flex_1().min_w(0).text_color(parts[0][1]).child(parts[0][0])
+    : h_flex().flex_1().min_w(0).flex_wrap().children(parts.map(([s, c]) => div().min_w(0).max_w_full().text_color(c).child(s)));
+  if (!m) return body;
+  // A list marker sits in its own column so the item's text wraps beside it.
+  return h_flex().items_start().w_full().child(div().flex_none().text_color(removed ? dim : mark).child(m[1].replace(/ $/, "\u00a0"))).child(body);
+}
+
+const card = (t) => v_flex().min_h(0).min_w(0).rounded(10).border_1().border_color(t.border).bg(t.background).overflow_hidden();
+
+export default class LettaMemory extends View {
+  init(_props, cx) {
+    this.role = blockProps()?.role ?? "panel";
+    if (this.role === "toggle") return;
+    this.agents = []; this.subagents = []; this.showSubagents = false; this.agentId = shared(PICKED) ?? null; this.picking = false;
+    this.data = new Map(); this.diffs = new Map();
+    this.scope = "agent"; this.view = "graph"; this.narrowTab = "graph"; this.fileTab = "core";
+    this.file = null; this.doc = null; this.node = null; this.hover = null; this.commit = null; this.docs = new Map();
+    this.day = null; this.heatTip = null; this.k = 1; this.ox = 0; this.oy = 0; this.userView = false; this.drag = null; this.gsize = null;
+    this.loading = false; this.error = null; this.token = 0; this.wasHidden = true;
+    const hidden = () => Boolean(find(layout(), PANEL)?.hidden);
+    // The layout settles a few steps per frame while it still has energy, then the timer idles.
+    // Settling runs every frame; afterwards the dots only drift, at half the rate.
+    cx.timer.every(33, (cx) => {
+      const d = this.current();
+      if (!d?.sim || hidden() || this.picking || this.scope !== "agent" || this.view !== "graph" || this.file) return;
+      const busy = d.sim.alpha > ALPHA_MIN || this.drag?.node;
+      this.frame = (this.frame ?? 0) + 1;
+      if (!busy && this.frame % 2) return;
+      step(d.sim, busy ? 2 : 1, true);
+      cx.notify();
+    });
+    cx.timer.every(60000, (cx) => { if (!hidden()) this.loadAgent(cx, this.agentId, false); });
+    cx.timer.every(500, (cx) => { const h = hidden(); if (this.wasHidden && !h) this.loadAgents(cx); this.wasHidden = h; });
+    // Commands for keys.json and scripted checks: letta-memory.<command>.
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand(), i = this.agents.findIndex((a) => a.id === this.agentId), n = this.agents.length;
+        const d = this.current();
+        if ((c === "next-agent" || c === "prev-agent") && n) this.pick(this.agents[(i + (c === "next-agent" ? 1 : n - 1)) % n].id, cx);
+        else if (c === "open-first" && d) { const f = d.tree.files.find((x) => x.path.endsWith(".md") && x.core); if (f) this.open(cx, f.path); }
+        else if (c === "back") { this.file = null; this.doc = null; }
+        else if (c === "graph" || c === "files") { this.view = c; this.narrowTab = c; this.file = null; }
+        else if (c === "changes") this.narrowTab = "changes";
+        else if (c === "first-commit" && d?.history.commits[0]) this.pickCommit(cx, d.history.commits[0].hash);
+        else if (c === "select-node" && d) this.selectNode(cx, [...d.sim.nodes].sort((a, b) => (d.sim.degree.get(b) ?? 0) - (d.sim.degree.get(a) ?? 0))[0]?.path ?? null);
+        else if (c === "hover-node" && d) this.hover = [...d.sim.nodes].sort((a, b) => (d.sim.degree.get(b) ?? 0) - (d.sim.degree.get(a) ?? 0))[0]?.path ?? null;
+        else if (c === "clear") { this.node = null; this.hover = null; }
+        else if (c === "zoom-in" || c === "zoom-out") { const f = c === "zoom-in" ? 1.25 : 0.8; this.userView = true; this.k *= f; }
+        else if (c === "fit") this.userView = false;
+        else if (c === "picker") this.picking = !this.picking;
+        else if (c.startsWith("agent:")) { const a = [...this.agents, ...this.subagents].find((x) => x.name === c.slice(6)); if (a) this.pick(a.id, cx); }
+        else if (c === "subagents") this.showSubagents = !this.showSubagents;
+        else if ((c === "pick-day" || c === "hover-day") && d) {
+          const [key, n] = Object.entries(d.history.counts).sort((a, b) => b[1] - a[1])[0] ?? [];
+          if (c === "pick-day") this.day = this.day ? null : key ?? null;
+          else this.heatTip = this.heatTip ? null : key ? { key, n, c: Math.max(0, WEEKS - 1 - Math.floor((Date.now() / 1000 - new Date(`${key}T12:00:00`).getTime() / 1000) / 604800)), r: new Date(`${key}T12:00:00`).getDay() } : null;
+        }
+        else if (c === "refresh") this.loadAgents(cx);
+        cx.notify();
+      }
+    });
+  }
+
+  current() { const d = this.data.get(this.agentId); return d && !d.error ? d : null; }
+
+  loadAgents(cx) {
+    const token = ++this.token;
+    this.loading = true; this.error = null; cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const list = JSON.parse(await memview(["agents"]));
+        if (token !== this.token) return;
+        const PINNED = pinnedNames(), pin = (a) => { const i = PINNED.indexOf(a.name); return i < 0 ? PINNED.length : i; };
+        // Letta Code's own subagents (role:subagent) are helpers of another agent: kept out of the
+        // main list, in a folded section at the bottom so they can still be reviewed.
+        this.subagents = list.filter((a) => a.subagent).sort((a, b) => (a.parent ?? "").localeCompare(b.parent ?? "") || a.name.localeCompare(b.name));
+        this.agents = list.filter((a) => a.name !== a.id && !a.subagent).sort((a, b) => pin(a) - pin(b) || a.name.localeCompare(b.name) || a.kind.localeCompare(b.kind));
+        if (![...this.agents, ...this.subagents].some((a) => a.id === this.agentId)) this.agentId = this.agents[0]?.id ?? null;
+        this.loading = false; cx.notify();
+        this.loadAgent(cx, this.agentId, true);
+        // Warm the pinned agents so switching to them is instant.
+        cx.spawn(async (cx) => {
+          for (const a of this.agents.filter((x) => pinnedNames().includes(x.name) && !this.data.has(x.id)).concat(pinnedNames().length ? [] : this.agents.slice(0, 3))) await this.fetchAgent(a.id);
+          cx.notify();
+        });
+      } catch (e) {
+        if (token !== this.token) return;
+        this.loading = false; this.error = String(e.message ?? e); cx.notify();
+      }
+    });
+  }
+
+  async fetchAgent(id) {
+    try {
+      const d = JSON.parse(await memview(["overview", id]));
+      // Keep a settled layout across refreshes: same files keep their places, only new ones move in.
+      const old = this.data.get(id)?.sim;
+      d.sim = createSim(d.graph);
+      if (old) {
+        // Only where the dot's box hasn't moved; otherwise it starts fresh inside its new box.
+        for (const a of d.sim.nodes) { const o = old.at.get(a.path); if (o && o.box.x === a.box.x && o.box.y === a.box.y && o.box.w === a.box.w) { a.x = o.x; a.y = o.y; } }
+        d.sim.alpha = d.sim.nodes.every((a) => old.at.has(a.path)) ? Math.min(old.alpha, 0.1) : 0.3;
+        collide(d.sim);
+      }
+      this.data.set(id, d);
+    } catch (e) {
+      if (!this.data.get(id) || this.data.get(id).error) this.data.set(id, { error: String(e.message ?? e) });
+    }
+  }
+
+  loadAgent(cx, id, showLoading) {
+    if (!id) return;
+    if (showLoading && !this.data.has(id)) { this.loading = true; cx.notify(); }
+    cx.spawn(async (cx) => {
+      await this.fetchAgent(id);
+      if (this.agentId !== id) return;
+      this.loading = false; cx.notify();
+    });
+  }
+
+  open(cx, path) {
+    const id = this.agentId;
+    this.file = path; this.doc = null;
+    if (this.narrowTab === "changes") this.narrowTab = this.view;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const text = await memview(["read", id, path]);
+        if (this.file !== path || this.agentId !== id) return;
+        this.doc = { path, text }; cx.notify();
+      } catch (e) {
+        if (this.file !== path) return;
+        this.doc = { path, error: String(e.message ?? e) }; cx.notify();
+      }
+    });
+  }
+
+  pickCommit(cx, hash) {
+    const id = this.agentId, key = `${id}:${hash}`;
+    this.commit = hash; cx.notify();
+    if (this.diffs.has(key)) return;
+    cx.spawn(async (cx) => {
+      try { this.diffs.set(key, JSON.parse(await memview(["diff", id, hash]))); }
+      catch (e) { this.diffs.set(key, { error: String(e.message ?? e) }); }
+      cx.notify();
+    });
+  }
+
+  pick(id, cx) {
+    this.picking = false;
+    if (id === this.agentId) return cx.notify();
+    this.agentId = id; setShared(PICKED, id);
+    this.file = null; this.doc = null; this.node = null; this.hover = null; this.commit = null; this.userView = false; this.drag = null; this.day = null; this.heatTip = null;
+    cx.notify();
+    this.loadAgent(cx, id, true);
+  }
+
+  render(cx) {
+    if (this.role === "toggle") return toggle(blockProps()?.side);
+    const t = theme(), agent = [...this.agents, ...this.subagents].find((a) => a.id === this.agentId), wide = panelWidth() >= WIDE;
+    // The agent picker is a dropdown over the panel, so the view under it stays put.
+    const root = v_flex().relative().size_full().min_h(0).bg(t.canvas ?? t.background).text_size(S().body).text_color(t.foreground)
+      .child(this.header(t, agent, wide, cx));
+    return root.child(this.content(t, agent, wide)).children(this.picking ? [this.agentMenu(t)] : []);
+  }
+
+  content(t, agent, wide) {
+    if (this.scope === "shared") return card(t).flex_1().mx(8).mb(8).child(this.sharedView(t, agent));
+    const d = this.data.get(this.agentId);
+    if (!d || d.error) return card(t).flex_1().mx(8).mb(8).child(this.status(t, d));
+    const left = this.file ? this.reader(t) : this.view === "graph" ? this.graphView(t, d, wide) : this.filesView(t, d);
+    const nodeOpen = this.node && this.view === "graph" && d.sim.at.has(this.node);
+    if (wide) return h_flex().flex_1().min_h(0).px(8).pb(8).gap(8)
+      .child(card(t).flex_1().h_full().child(left))
+      .child(card(t).flex_1().h_full().child(nodeOpen ? this.nodePane(t, d) : this.changesView(t, d, wide)));
+    const body = this.narrowTab === "changes" ? this.changesView(t, d, wide) : nodeOpen && !this.file ? this.nodePane(t, d) : left;
+    return card(t).flex_1().mx(8).mb(8).child(body);
+  }
+
+  header(t, agent, wide, cx) {
+    const iconButton = (id, name, onClick) => h_flex().id(id).size(26).flex_none().justify_center().items_center().rounded(6).cursor_pointer()
+      .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click(onClick).child(icon(name, 14, t.muted));
+    const name = agent?.name ?? (this.loading ? "Loading…" : "No agent");
+    const views = wide ? [["graph", "Graph", "graph"], ["files", "Files", "files"]] : [["graph", "Graph", "graph"], ["files", "Files", "files"], ["changes", "Changes", "history"]];
+    const value = wide ? this.view : this.narrowTab;
+    return v_flex().flex_none().px(10).pt(8).pb(8).gap(6)
+      .child(h_flex().h(30).gap(8).items_center()
+        .child(icon("mark", 16, t.foreground))
+        .child(h_flex().id("lm-agent").h(28).pl(10).pr(6).gap(6).items_center().rounded(7).border_1().border_color(t.border)
+          .bg(this.picking ? t.selected : t.background).cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_mouse_down("left", stop).on_click((_e, cx) => {
+            if (!this.picking && Date.now() - (this.menuClosedAt ?? 0) < 250) return; // the press that just closed it
+            this.picking = !this.picking; cx.notify();
+          })
+          .child(div().max_w(220).truncate().font_medium().child(name))
+          .children([agent ? div().text_size(S().label).text_color(t.muted).child(agent.kind) : null].filter(Boolean))
+          .child(icon(this.picking ? "chevron-down" : "chevron-right", 13, t.muted)))
+        .child(h_flex().h(20).px(8).items_center().rounded(10).bg(t.selected).text_size(S().label).text_color(t.muted).child(hostOn() ?? "this machine"))
+        .child(div().flex_1())
+        .child(iconButton("lm-refresh", "refresh", (_e, cx) => { this.data.delete(this.agentId); this.loadAgents(cx); }))
+        .child(iconButton("lm-close", "close", () => run("layout.hide", { id: PANEL }))))
+      .child(h_flex().gap(8).items_end().border_b(1).border_color(t.border)
+        .child(tabs(t, "lm-scope", [["agent", `${agent?.name ?? "Agent"}'s memory`], ["shared", "Shared memory"]], this.scope,
+          (k, cx) => { this.scope = k; this.picking = false; cx.notify(); }))
+        .child(div().flex_1())
+        .children([this.scope === "agent" ? div().pb(4).child(pills(t, "lm-view", views, value, (k, cx) => {
+          if (k === "changes") this.narrowTab = "changes"; else { this.view = k; this.narrowTab = k; this.file = null; }
+          cx.notify();
+        })) : null].filter(Boolean)));
+  }
+
+  status(t, d) {
+    if (d?.error) return v_flex().p(16).gap(8).child(div().text_color(t.ansi1).child("Couldn't read memory"))
+      .child(div().text_size(S().secondary).text_color(t.muted).font_family(mono()).child(d.error));
+    return v_flex().p(16).child(div().text_color(t.muted).loop("opacity", { from: 0.4, to: 1, period: 1200 }).child("Reading memory…"));
+  }
+
+  agentMenu(t) {
+    const row = (a) => {
+      const on = a.id === this.agentId;
+      return h_flex().id(`lm-a-${a.id}`).h(32).mx(8).px(10).gap(8).items_center().rounded(6).cursor_pointer()
+        .bg(on ? t.selected : alpha(t.foreground, 0)).hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
+        .on_click((_e, cx) => this.pick(a.id, cx))
+        .child(div().flex_1().min_w(0).truncate().when(on, (el) => el.font_semibold()).child(a.name))
+        .child(div().flex_none().text_size(S().label).text_color(t.muted).child(a.kind));
+    };
+    const PINNED = pinnedNames(), pinned = this.agents.filter((a) => PINNED.includes(a.name)), rest = this.agents.filter((a) => !PINNED.includes(a.name));
+    const label = (text) => div().px(18).pt(8).pb(4).text_size(S().label).font_semibold().text_color(t.muted).child(text);
+    const subs = this.subagents, open = this.showSubagents;
+    const subRow = (a) => {
+      const on = a.id === this.agentId;
+      return h_flex().id(`lm-s-${a.id}`).min_h(40).mx(8).pl(22).pr(10).py(4).gap(8).items_center().rounded(6).cursor_pointer()
+        .bg(on ? t.selected : alpha(t.foreground, 0)).hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
+        .on_click((_e, cx) => this.pick(a.id, cx))
+        .child(v_flex().flex_1().min_w(0).gap(1)
+          .child(div().truncate().text_color(alpha(t.foreground, 0.85)).when(on, (el) => el.font_semibold()).child(a.name))
+          .child(div().truncate().text_size(S().label).text_color(t.muted).child(`${a.parent ?? "unknown"}'s helper · memory changed ${ago(a.updated)}`)));
+    };
+    const subHead = subs.length ? h_flex().id("lm-subagents").mx(8).mt(8).px(10).h(30).gap(6).items_center().rounded(6).cursor_pointer()
+      .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click((_e, cx) => { this.showSubagents = !open; cx.notify(); })
+      .child(icon(open ? "chevron-down" : "chevron-right", 12, t.muted))
+      .child(div().flex_1().text_size(S().label).font_semibold().text_color(t.muted).child(`SUBAGENTS (${subs.length})`))
+      .child(div().text_size(S().label).text_color(t.muted).child("hidden helpers")) : null;
+    // A dropdown under the picker button: fixed width, capped height, scrolls inside. A press
+    // anywhere else closes it.
+    return v_flex().absolute().top(42).left(10).w(320).max_h(460).rounded(10).border_1().border_color(t.input ?? t.border)
+      .bg(t.popover ?? t.chrome).shadow_lg().overflow_hidden()
+      .on_mouse_down_out((_e, cx) => { this.picking = false; this.menuClosedAt = Date.now(); cx.notify(); })
+      .child(div().id("lm-agents").max_h(458).overflow_y_scrollbar()
+        .child(v_flex().py(6).children(pinned.length ? [label("PINNED"), ...pinned.map(row), label("OTHER AGENTS")] : [label("AGENTS")]).children(rest.map(row))
+          .children([subHead].filter(Boolean)).children(open ? subs.map(subRow) : [])));
+  }
+
+  sharedView(t, agent) {
+    return v_flex().flex_1().justify_center().items_center().gap(6).p(24)
+      .child(div().font_semibold().child("No shared memory yet"))
+      .child(div().text_size(S().secondary).text_color(t.muted).child(`${agent?.name ?? "This agent"} has no shared memory attached on ${hostOn() ?? "this machine"}.`));
+  }
+
+  // ---- Graph ----
+  // The graph's camera: screen = world * k + (ox, oy). Until the person zooms or pans, it keeps
+  // fitting the whole graph into the box while the layout settles.
+  camera(sim) {
+    const g = this.gsize ?? { width: 600, height: 600 };
+    if (!this.userView) {
+      const b = sim.bounds, w = b.x1 - b.x0 + 40, h = b.y1 - b.y0 + 40;
+      this.k = Math.max(0.2, Math.min(3, Math.min(g.width / w, g.height / h)));
+      this.ox = g.width / 2 - ((b.x0 + b.x1) / 2) * this.k;
+      this.oy = g.height / 2 - ((b.y0 + b.y1) / 2) * this.k;
+    }
+    return { k: this.k, ox: this.ox, oy: this.oy };
+  }
+
+  hit(sim, lx, ly) {
+    const { k, ox, oy } = this.camera(sim);
+    let best = null, bestD = Infinity;
+    for (const a of sim.nodes) {
+      const dx = a.x * k + ox - lx, dy = a.y * k + oy - ly, d = Math.sqrt(dx * dx + dy * dy);
+      if (d <= Math.max(5, a.r * k) + 3 && d < bestD) { best = a; bestD = d; }
+    }
+    return best;
+  }
+
+  graphView(t, d, wide) {
+    const sim = d.sim, colors = NODE;
+    const { k, ox, oy } = this.camera(sim);
+    const X = (a) => a.x * k + ox, Y = (a) => a.y * k + oy;
+    const focus = this.hover ?? this.node;
+    const near = focus ? sim.neighbours.get(focus) ?? new Set([focus]) : null;
+    const g = this.gsize ?? { width: 600, height: 600 };
+    const lines = (links, color, width) => {
+      if (!links.length) return null;
+      let pb = PathBuilder.stroke(width);
+      for (const { s, t: q } of links) pb = pb.move_to(X(s), Y(s)).line_to(X(q), Y(q));
+      return globalThis.window.paint_path(pb.build(), color).absolute().top(0).left(0).size_full();
+    };
+    const touching = (l) => focus && (l.s.path === focus || l.t.path === focus);
+    const dimLinks = sim.links.filter((l) => !touching(l)), litLinks = focus ? sim.links.filter(touching) : [];
+    const dots = sim.nodes.map((a) => {
+      const r = Math.max(2.5, a.r * k), on = a.path === this.node, hov = a.path === this.hover;
+      const lit = !near || near.has(a.path);
+      return div().absolute().left(X(a) - r).top(Y(a) - r).w(2 * r).h(2 * r).rounded_full()
+        .bg(colors[a.kind] ?? t.foreground).opacity(lit ? (a.kind === "external" && !near ? 0.82 : 1) : 0.3)
+        .when(on || hov, (el) => el.border_2().border_color(on ? "#fdba74" : t.foreground));
+    });
+    const boxLit = (b) => !near || sim.members.get(b).some((a) => near.has(a.path));
+    const boxes = sim.boxes.map((b) => div().absolute().left(b.x * k + ox).top(b.y * k + oy).w(b.w * k).h(b.h * k).rounded(Math.max(3, 6 * k))
+      .border_1().border_color(alpha(t.foreground, boxLit(b) ? 0.14 : 0.09)).bg(alpha(t.foreground, 0.015)));
+    const labels = sim.boxes.map((b) => div().absolute().left(b.x * k + ox).top(b.y * k + oy - 14).max_w(Math.max(70, b.slot * k + 10)).truncate()
+      .text_size(S().tiny).text_color(t.muted).opacity(boxLit(b) ? 0.95 : 0.5).child(b.label));
+    // The hovered file's name, in a small tag beside its dot.
+    const h = this.hover ? sim.at.get(this.hover) : null;
+    const tag = h ? h_flex().absolute().left(Math.min(X(h) + h.r * k + 6, g.width - 220)).top(Y(h) - 12).max_w(260).px(8).py(3).rounded(6)
+      .bg(t.popover ?? t.chrome).border_1().border_color(t.border).text_size(S().label).text_color(t.foreground).child(div().truncate().child(h.path)) : null;
+    const canvas = div().id("lm-graph-canvas").relative().flex_1().w_full().min_w(0).min_h(0).overflow_hidden()
+      .when(Boolean(this.drag?.moved), (el) => el.cursor_grabbing()).when(!this.drag?.moved && Boolean(this.hover), (el) => el.cursor_pointer())
+      .on_size_change((size, cx) => { const z = appZoom(); this.gsize = { width: size.width / z, height: size.height / z }; cx.notify(); })
+      .on_scroll_wheel((e, cx) => {
+        const z = appZoom(), lx = e.local_position ? e.local_position.x / z : g.width / 2, ly = e.local_position ? e.local_position.y / z : g.height / 2;
+        const dy = e.delta_lines ? e.delta_lines.y * 40 : e.delta.y;
+        const k2 = Math.max(0.15, Math.min(6, this.k * Math.exp(dy * 0.0025)));
+        const wx = (lx - this.ox) / this.k, wy = (ly - this.oy) / this.k;
+        this.userView = true; this.k = k2; this.ox = lx - wx * k2; this.oy = ly - wy * k2;
+        cx.stop_propagation(); cx.notify();
+      })
+      .on_mouse_down("left", (e, cx) => {
+        const z = appZoom(), n = e.local_position ? this.hit(sim, e.local_position.x / z, e.local_position.y / z) : null;
+        this.drag = { x: e.position.x, y: e.position.y, ox: this.ox, oy: this.oy, moved: false, node: n?.path ?? null };
+        cx.stop_propagation();
+      })
+      .on_mouse_move((e, cx) => {
+        if (this.drag) {
+          const dx = (e.position.x - this.drag.x) / appZoom(), dy = (e.position.y - this.drag.y) / appZoom();
+          if (this.drag.moved || Math.abs(dx) + Math.abs(dy) > 3) {
+            this.drag.moved = true;
+            if (this.drag.node) {
+              // Move the dot under the pointer; its neighbours give way through the simulation.
+              const z = appZoom();
+              pin(sim, this.drag.node, (e.local_position.x / z - this.ox) / this.k, (e.local_position.y / z - this.oy) / this.k);
+              this.hover = this.drag.node;
+            } else { this.userView = true; this.ox = this.drag.ox + dx; this.oy = this.drag.oy + dy; this.hover = null; }
+            cx.notify();
+          }
+          return;
+        }
+        const n = this.hit(sim, e.local_position.x / appZoom(), e.local_position.y / appZoom()), path = n?.path ?? null;
+        if (path !== this.hover) { this.hover = path; cx.notify(); }
+      })
+      .on_mouse_up("left", (e, cx) => {
+        const drag = this.drag; this.drag = null;
+        if (drag?.node && drag.moved) pin(sim, drag.node, null, null);
+        if (drag && !drag.moved) {
+          const n = e.local_position ? this.hit(sim, e.local_position.x / appZoom(), e.local_position.y / appZoom()) : null;
+          this.selectNode(cx, n?.path ?? null);
+        }
+        cx.notify();
+      })
+      .on_hover((inside, cx) => { if (!inside) { if (this.drag?.node) pin(sim, this.drag.node, null, null); this.drag = null; if (this.hover) { this.hover = null; cx.notify(); } } })
+      .children(boxes).children(labels)
+      .children([lines(dimLinks, alpha(t.foreground, focus ? 0.08 : 0.13), 0.8), lines(litLinks, alpha(HEAT, 0.85), 1.4)].filter(Boolean))
+      .children(dots).children([tag].filter(Boolean));
+    const legendDot = (c, label, size = 9) => h_flex().gap(6).items_center().child(div().w(size).h(size).flex_none().rounded_full().bg(c)).child(div().child(label));
+    const button = (id, label, onClick) => h_flex().id(id).h(26).min_w(26).px(6).justify_center().items_center().rounded(6).border_1().border_color(t.border)
+      .text_color(t.foreground).text_size(S().label).cursor_pointer().hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click(onClick).child(label);
+    const zoomBy = (f) => (_e, cx) => {
+      const cxp = g.width / 2, cyp = g.height / 2, k2 = Math.max(0.15, Math.min(6, this.k * f));
+      const wx = (cxp - this.ox) / this.k, wy = (cyp - this.oy) / this.k;
+      this.userView = true; this.k = k2; this.ox = cxp - wx * k2; this.oy = cyp - wy * k2; cx.notify();
+    };
+    const legend = h_flex().flex_none().gap(18).px(12).py(8).mx(12).mb(10).rounded(8).border_1().border_color(t.border).text_size(S().label).text_color(t.muted)
+      .child(v_flex().gap(3).child(div().font_semibold().text_color(t.foreground).child("Nodes"))
+        .child(legendDot(colors.core, "Core")).child(legendDot(colors.external, "External")).child(legendDot(colors.skill, "Skills")))
+      .child(v_flex().gap(3).child(div().font_semibold().text_color(t.foreground).child("File length"))
+        .child(legendDot(t.muted, "10k", 13)).child(legendDot(t.muted, "5k", 9)).child(legendDot(t.muted, "0k", 5)))
+      .child(v_flex().gap(3).child(div().font_semibold().text_color(t.foreground).child("Map"))
+        .child(h_flex().gap(6).items_center().child(div().w(16).h(1).bg(t.muted)).child("Reference"))
+        .child(div().text_size(S().tiny).pt(2).child("Scroll to zoom · drag to move")))
+      .child(div().flex_1())
+      .child(v_flex().gap(4).justify_end()
+        .child(button("lm-zoom-in", "+", zoomBy(1.25))).child(button("lm-zoom-out", "−", zoomBy(0.8)))
+        .child(button("lm-zoom-fit", "Fit", (_e, cx) => { this.userView = false; cx.notify(); })));
+    return v_flex().flex_1().min_h(0).child(canvas).child(legend);
+  }
+
+  selectNode(cx, path) {
+    this.node = path;
+    if (!path) return;
+    const id = this.agentId, key = `${id}:${path}`;
+    if (this.docs.has(key)) return;
+    cx.spawn(async (cx) => {
+      try { this.docs.set(key, { text: await memview(["read", id, path]) }); }
+      catch (e) { this.docs.set(key, { error: String(e.message ?? e) }); }
+      cx.notify();
+    });
+  }
+
+  // The selected dot's file, where the recent changes were; empty space brings them back.
+  nodePane(t, d) {
+    const n = d.sim.at.get(this.node), doc = this.docs.get(`${this.agentId}:${this.node}`);
+    const colors = NODE;
+    const links = [...(d.sim.neighbours.get(this.node) ?? [])].filter((p) => p !== this.node);
+    const head = h_flex().h(44).pl(14).pr(8).gap(10).items_center().border_b(1).border_color(t.border).flex_none()
+      .child(div().w(10).h(10).flex_none().rounded_full().bg(colors[n?.kind] ?? t.foreground))
+      .child(v_flex().flex_1().min_w(0)
+        .child(div().truncate().font_semibold().child(this.node))
+        .child(div().text_size(S().label).text_color(t.muted).child(`${n?.kind ?? ""} · ${((n?.size ?? 0) / 1024).toFixed(1)} KB · ${links.length} reference${links.length === 1 ? "" : "s"}`)))
+      .child(h_flex().id("lm-node-close").size(26).flex_none().justify_center().items_center().rounded(6).cursor_pointer()
+        .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click((_e, cx) => { this.node = null; cx.notify(); }).child(icon("close", 14, t.muted)));
+    if (!doc) return v_flex().flex_1().min_h(0).child(head).child(div().p(16).text_color(t.muted).child("Reading…"));
+    if (doc.error) return v_flex().flex_1().min_h(0).child(head).child(div().p(16).text_color(t.ansi1).child(doc.error));
+    const { meta, body } = splitFrontmatter(doc.text);
+    const refs = links.length ? v_flex().mx(16).mt(10).gap(4)
+      .child(div().text_size(S().label).font_semibold().text_color(t.muted).child("REFERENCES"))
+      .children(links.slice(0, 30).map((p) => div().id(`lm-ref-${p}`).text_size(S().secondary).text_color(HEAT).cursor_pointer()
+        .hover((s) => s.text_color(t.foreground)).on_mouse_down("left", stop).on_click((_e, cx) => { this.selectNode(cx, p); cx.notify(); }).child(p))) : null;
+    return v_flex().flex_1().min_h(0).child(head)
+      .child(div().id(`lm-node-doc-${this.node}`).flex_1().min_h(0).overflow_y_scrollbar().child(v_flex().pb(16)
+        .children([meta.description ? div().mx(16).mt(12).px(12).py(8).rounded(8).bg(t.chrome).text_size(S().secondary).text_color(t.muted).child(meta.description) : null, refs].filter(Boolean))
+        .child(div().px(16).pt(12).child(TextView.markdown(`lm-node-md-${this.node}`, body).selectable(true)))));
+  }
+  // ---- Files ----
+
+  filesView(t, d) {
+    const files = d.tree.files.filter((f) => !HIDDEN.test(f.path) && f.path.endsWith(".md"));
+    const core = files.filter((f) => f.core), ext = files.filter((f) => !f.core);
+    const list = this.fileTab === "core" ? core : ext;
+    const rows = [];
+    let folder = null;
+    for (const f of list) {
+      const dir = f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/")) : "";
+      const shownDir = dir.replace(/^system\/?/, "");
+      if (shownDir !== folder) {
+        folder = shownDir;
+        if (shownDir) rows.push(div().px(16).pt(10).pb(2).text_size(S().label).font_semibold().text_color(t.muted).child(shownDir));
+      }
+      const name = f.path.slice(f.path.lastIndexOf("/") + 1).replace(/\.md$/, "");
+      rows.push(v_flex().id(`lm-f-${f.path}`).mx(8).px(10).py(6).gap(2).rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_mouse_down("left", stop).on_click((_e, cx) => this.open(cx, f.path))
+        .child(div().truncate().font_medium().child(name))
+        .children([f.description ? div().text_size(S().secondary).text_color(t.muted).child(f.description) : null].filter(Boolean)));
+    }
+    return v_flex().flex_1().min_h(0)
+      .child(div().px(12).pt(8).child(pills(t, "lm-files", [["core", `Core (${core.length})`], ["external", `External (${ext.length})`]], this.fileTab,
+        (k, cx) => { this.fileTab = k; cx.notify(); })))
+      .child(div().id(`lm-files-${this.fileTab}`).flex_1().min_h(0).overflow_y_scrollbar().child(v_flex().py(8).children(rows)));
+  }
+
+  reader(t) {
+    const d = this.doc, path = this.file;
+    const head = h_flex().h(38).pl(8).pr(12).gap(6).items_center().border_b(1).border_color(t.border).flex_none()
+      .child(h_flex().id("lm-back").size(26).flex_none().justify_center().items_center().rounded(6).cursor_pointer()
+        .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click((_e, cx) => { this.file = null; this.doc = null; cx.notify(); })
+        .child(icon("back", 14, t.muted)))
+      .child(div().flex_1().min_w(0).truncate().font_family(mono()).text_size(S().secondary).child(path));
+    if (!d) return v_flex().flex_1().min_h(0).child(head).child(div().p(16).text_color(t.muted).child("Reading…"));
+    if (d.error) return v_flex().flex_1().min_h(0).child(head).child(div().p(16).text_color(t.ansi1).child(d.error));
+    const { meta, body } = splitFrontmatter(d.text);
+    const info = meta.description ? div().mx(16).mt(12).px(12).py(8).rounded(8).bg(t.chrome).text_size(S().secondary).text_color(t.muted).child(meta.description) : null;
+    const content = path.endsWith(".md")
+      ? TextView.markdown(`lm-doc-${path}`, body).selectable(true)
+      : div().font_family(mono()).text_size(S().secondary).child(body);
+    return v_flex().flex_1().min_h(0).child(head)
+      .child(div().id("lm-doc").flex_1().min_h(0).overflow_y_scrollbar()
+        .child(v_flex().pb(16).children([info].filter(Boolean)).child(div().px(16).pt(12).child(content))));
+  }
+
+  // ---- Recent memory changes ----
+
+  changesView(t, d, wide) {
+    const h = d.history, orange = HEAT;
+    const level = (n) => (n <= 0 ? null : n <= 1 ? 0.35 : n <= 3 ? 0.55 : n <= 6 ? 0.78 : 1);
+    const today = new Date(`${h.today}T12:00:00`), dayMs = 86400000;
+    const end = new Date(today.getTime() + (6 - today.getDay()) * dayMs);
+    const start = new Date(end.getTime() - (WEEKS * 7 - 1) * dayMs);
+    const iso = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const longMonths = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const longDay = (key) => { const [y, m, dd] = key.split("-").map(Number); return `${longMonths[m - 1]} ${dd}, ${y}`; };
+    const shortDay = (key) => { const [, m, dd] = key.split("-").map(Number); return `${months[m - 1]} ${dd}`; };
+    const paneW = (wide ? panelWidth() / 2 : panelWidth()) - 40;
+    const gapPx = 3, cell = Math.max(9, Math.min(17, Math.floor((paneW - 40) / WEEKS) - gapPx)), cols = [], monthLabels = [];
+    let lastMonth = -1;
+    for (let c = 0; c < WEEKS; c++) {
+      const first = new Date(start.getTime() + c * 7 * dayMs);
+      const m = first.getMonth();
+      if (m !== lastMonth && c < WEEKS - 2) monthLabels.push(div().absolute().top(0).left(c * (cell + gapPx)).whitespace_nowrap().text_size(S().tiny).text_color(t.muted).child(months[m]));
+      lastMonth = m;
+      cols.push(v_flex().gap(gapPx).flex_none().children(Array.from({ length: 7 }, (_, r) => {
+        const dt = new Date(first.getTime() + r * dayMs);
+        const key = iso(dt), n = dt > today ? -1 : h.counts[key] ?? 0, a = level(n);
+        if (n < 0) return div().w(cell).h(cell);
+        const picked = this.day === key;
+        // Hover tells the count; a click shows only that day's changes, a second click shows all again.
+        return div().id(`lm-day-${key}`).w(cell).h(cell).rounded(2).bg(a ? alpha(orange, a) : t.raised).cursor_pointer()
+          .when(picked, (el) => el.border_2().border_color(t.foreground))
+          .hover((st) => st.border_1().border_color(alpha(t.foreground, 0.6)))
+          .on_hover((inside, cx) => {
+            if (inside) this.heatTip = { key, n, c, r };
+            else if (this.heatTip?.key === key) this.heatTip = null;
+            cx.notify();
+          })
+          .on_mouse_down("left", stop)
+          .on_click((_e, cx) => { this.day = this.day === key ? null : key; cx.notify(); });
+      })));
+    }
+    const dayLabels = v_flex().w(30).gap(gapPx).flex_none().children(["", "Mon", "", "Wed", "", "Fri", ""].map((l) => div().h(cell).flex().items_center().text_size(S().tiny).text_color(t.muted).child(l)));
+    const tip = this.heatTip ? (() => {
+      const { key, n, c, r } = this.heatTip, text = `${n} change${n === 1 ? "" : "s"} on ${longDay(key)}`;
+      const w = text.length * 6.6 + 20, x = 30 + c * (cell + gapPx) + cell / 2 - w / 2, y = 14 + 4 + r * (cell + gapPx) - 32;
+      return h_flex().absolute().left(Math.max(0, Math.min(x, 30 + WEEKS * (cell + gapPx) - w))).top(y).w(w).h(26).justify_center().items_center()
+        .rounded(6).bg(t.foreground).text_size(S().label).text_color(t.background).whitespace_nowrap().child(text);
+    })() : null;
+    const heat = v_flex().flex_none().px(14).pt(6).gap(4).relative()
+      .child(div().relative().h(14).ml(30).w(WEEKS * (cell + gapPx)).children(monthLabels))
+      .child(h_flex().child(dayLabels).child(h_flex().gap(gapPx).children(cols)))
+      .child(h_flex().pt(4).items_center().text_size(S().label).text_color(t.muted)
+        .child(div().flex_1().child(`${h.total} changes in the last 6 months`))
+        .child(div().pr(6).child("Less"))
+        .child(h_flex().gap(3).children([null, 0.35, 0.55, 0.78, 1].map((a) => div().w(cell).h(cell).rounded(2).bg(a ? alpha(orange, a) : t.raised))))
+        .child(div().pl(6).child("More")))
+      .children([tip].filter(Boolean));
+    const dayKey = (secs) => iso(new Date(secs * 1000));
+    const shown = this.day ? h.commits.filter((c) => dayKey(c.time) === this.day) : h.commits;
+    // While a day is picked, a chip over the list says which and clears it.
+    const chip = this.day ? h_flex().flex_none().mx(10).mt(8).mb(2).h(28).pl(10).pr(4).gap(6).items_center().rounded(14)
+      .bg(alpha(orange, 0.16)).border_1().border_color(alpha(orange, 0.5)).text_size(S().label)
+      .child(div().flex_1().truncate().child(`${shortDay(this.day)} · ${shown.length} change${shown.length === 1 ? "" : "s"}`))
+      .child(h_flex().id("lm-day-clear").size(20).justify_center().items_center().rounded_full().cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_mouse_down("left", stop).on_click((_e, cx) => { this.day = null; cx.notify(); }).child(icon("close", 11, t.foreground))) : null;
+    // A timeline: a thin rail through every change, a dot per change, a ring on the chosen one.
+    // Only the rows on screen are built (an agent can have hundreds of changes, and the graph
+    // redraws the panel while it drifts). Rows carry no handlers; the list reports the click.
+    const row = (c, i) => {
+      const on = c.hash === this.commit, last = i === shown.length - 1;
+      const mark = on
+        ? h_flex().size(16).justify_center().items_center().rounded_full().border_2().border_color(t.ansi1).bg(t.chrome).child(div().size(6).rounded_full().bg(t.ansi1))
+        : div().size(7).rounded_full().bg(alpha(t.foreground, 0.28));
+      return h_flex().id(`lm-c-${c.hash}`).mx(6).h(54).gap(10).items_center().rounded(6).cursor_pointer()
+        .bg(on ? t.selected : t.chrome).hover((s) => s.bg(on ? t.selected : t.hover))
+        .child(v_flex().w(26).h_full().flex_none().items_center()
+          .child(div().w(1).flex_1().bg(i === 0 ? alpha(t.foreground, 0) : t.border))
+          .child(mark)
+          .child(div().w(1).flex_1().bg(last ? alpha(t.foreground, 0) : t.border)))
+        .child(v_flex().flex_1().min_w(0).pr(10).gap(3)
+          .child(div().truncate().text_color(on ? t.foreground : alpha(t.foreground, 0.88)).child(c.subject))
+          .child(div().text_size(S().label).text_color(t.muted).child(ago(c.time))));
+    };
+    const listId = `lm-commits-${this.agentId}-${this.day ?? "all"}`;
+    const list = v_flex().relative().flex_1().min_h(0).pt(8)
+      .child(uniform_list(listId, shown.length, (i) => shown[i].hash, (range) => shown.slice(range.start, range.end).map((c, j) => row(c, range.start + j)))
+        .size_full().on_item_click((key, cx) => this.pickCommit(cx, key)))
+      .child(Scrollbar.vertical(listId).absolute().inset_0());
+    const detailOpen = Boolean(this.commit);
+    const narrowDetail = !wide && detailOpen;
+    const head = h_flex().h(40).px(14).gap(8).items_center().flex_none()
+      .children([narrowDetail ? h_flex().id("lm-c-back").size(24).justify_center().items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_mouse_down("left", stop).on_click((_e, cx) => { this.commit = null; cx.notify(); }).child(icon("back", 14, t.muted)) : null].filter(Boolean))
+      .child(div().flex_1().font_semibold().child("Recent memory changes"))
+      .child(div().text_size(S().label).text_color(t.muted).child(d.tree.kind === "cloud" ? "server" : "local"));
+    if (narrowDetail) return v_flex().flex_1().min_h(0).child(head).child(this.commitDetail(t));
+    const lower = wide
+      ? h_flex().flex_1().min_h(0).border_t(1).border_color(t.border)
+        .child(v_flex().w(200).flex_none().h_full().bg(t.chrome).border_r(1).border_color(t.border).children([chip].filter(Boolean)).child(list))
+        .child(v_flex().flex_1().min_w(0).h_full().child(detailOpen ? this.commitDetail(t) : div().p(16).text_color(t.muted).child("Pick a change to see what it did.")))
+      : v_flex().flex_1().min_h(0).border_t(1).border_color(t.border).children([chip].filter(Boolean)).child(list);
+    return v_flex().flex_1().min_h(0).child(head).child(heat).child(div().h(10)).child(lower);
+  }
+
+  commitDetail(t) {
+    const d = this.diffs.get(`${this.agentId}:${this.commit}`);
+    if (!d) return div().p(16).text_color(t.muted).child("Reading…");
+    if (d.error) return div().p(16).text_color(t.ansi1).child(d.error);
+    const blocks = [];
+    for (const f of d.files) {
+      const rows = [];
+      let next = 1;
+      const gap = (n) => rows.push(div().px(14).py(6).bg(t.raised).text_size(S().secondary).text_color(t.muted).child(`${n} unmodified line${n === 1 ? "" : "s"}`));
+      for (const hk of f.hunks) {
+        if (hk.new - next > 0) gap(hk.new - next);
+        let o = hk.old, n = hk.new;
+        for (const [k, text] of hk.lines) {
+          const add = k === "+", del = k === "-";
+          rows.push(h_flex().items_start().py(2).bg(add ? alpha(t.ansi2, 0.14) : del ? alpha(t.ansi1, 0.14) : t.chrome)
+            .child(div().w(4).flex_none().self_stretch().bg(add ? t.ansi2 : del ? t.ansi1 : alpha(t.foreground, 0)))
+            .child(div().w(44).flex_none().pr(12).text_right().text_color(add ? t.ansi2 : del ? t.ansi1 : t.muted).child(String(del ? o : n)))
+            .child(div().flex_1().min_w(0).pr(12).child(markdownLine(t, text, del))));
+          if (!add) o++;
+          if (!del) n++;
+        }
+        next = n;
+      }
+      if (f.truncated) rows.push(div().px(14).py(6).bg(t.raised).text_size(S().secondary).text_color(t.muted).child("More lines not shown"));
+      const tag = f.status === "added" || f.status === "deleted" ? div().text_size(S().label).text_color(f.status === "added" ? t.ansi2 : t.ansi1).child(f.status) : null;
+      blocks.push(v_flex().mx(14).mt(14).rounded(8).border_1().border_color(t.border).overflow_hidden()
+        .child(h_flex().h(40).px(14).gap(8).items_center().bg(t.background).border_b(1).border_color(t.border)
+          .child(div().flex_1().truncate().font_family(mono()).text_size(S().secondary).child(f.path)).children([tag].filter(Boolean)))
+        .child(v_flex().bg(t.chrome).font_family(mono()).text_size(S().secondary).children(rows)));
+    }
+    const hash = d.hash.slice(0, 12);
+    const head = h_flex().flex_none().px(16).py(12).gap(12).items_start().border_b(1).border_color(t.border)
+      .child(v_flex().flex_1().min_w(0).gap(4)
+        .child(div().font_medium().child(d.subject))
+        .child(h_flex().gap(6).items_center().text_color(t.ansi2).child(icon("mark", 14, t.ansi2)).child(div().child(d.author))))
+      .child(h_flex().id("lm-copy-hash").flex_none().gap(6).items_center().pt(2).cursor_pointer().text_color(t.muted).hover((s) => s.text_color(t.foreground))
+        .on_mouse_down("left", stop).on_click((_e, cx) => { cx.write_to_clipboard(d.hash); })
+        .child(div().font_family(mono()).text_size(S().secondary).child(hash)).child(icon("copy", 14, t.muted)));
+    return v_flex().flex_1().min_h(0).child(head)
+      .child(div().id(`lm-diff-${this.commit}`).flex_1().min_h(0).overflow_y_scrollbar().child(v_flex().pb(16).children(blocks)));
+  }
+}

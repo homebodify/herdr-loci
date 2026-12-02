@@ -1,0 +1,5 @@
+node_modules/
+local.env
+HANDOFF.md
+mods/letta-memory/jsconfig.json
+__pycache__/
