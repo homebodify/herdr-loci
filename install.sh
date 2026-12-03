@@ -7,7 +7,8 @@
 # `herdr` installs into this computer's Herdr app, or into another computer's over ssh when
 # LOCI_REMOTE is set. Personal settings live in ./local.env (git-ignored; see local.env.example).
 # The layout is copied only if you don't have one named `loci` yet; after that only the Memory
-# nodes and props are patched in, so your own edits to the layout stay.
+# nodes and props are patched in, so your own edits to the layout stay. After a Herdr update the
+# mod itself rebuilds `loci` from the new `main` (mods/letta-memory/follow-main.js).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 [ -f "$here/local.env" ] && . "$here/local.env"

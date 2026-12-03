@@ -3,9 +3,11 @@
 // each commit's diff). Read-only. Data comes from `letta-memview` on the machine that holds the
 // agents (props.on), through exec's `on`, so a window on another computer shows the same memory.
 // Roles (props.role): the panel (default); "toggle", the tab-bar button that shows or hides the
-// layout's "letta-memory-panel" node.
+// layout's "letta-memory-panel" node. follow-main.js rebuilds the loci layout from Herdr's main
+// after a Herdr update.
 import { View, div, svg, PathBuilder, uniform_list } from "gpui-kit";
 import { createSim, step, collide, pin, ALPHA_MIN } from "./force.js";
+import { followMain } from "./follow-main.js";
 import { v_flex, h_flex, TextView, Scrollbar, InputState, Input } from "gpui-base";
 import { exec, run, machines, shared, setShared, theme, settings, layout, nextCommand, props as blockProps } from "herdr";
 
@@ -139,7 +141,8 @@ const card = (t) => v_flex().min_h(0).min_w(0).rounded(10).border_1().border_col
 export default class LettaMemory extends View {
   init(_props, cx) {
     this.role = blockProps()?.role ?? "panel";
-    if (this.role === "toggle") return;
+    // The tab-bar button is always on screen, so it keeps the loci layout in step with Herdr's main.
+    if (this.role === "toggle") { followMain(); return; }
     this.agents = []; this.subagents = []; this.showSubagents = false; this.agentId = shared(PICKED) ?? null; this.picking = false;
     this.data = new Map(); this.diffs = new Map();
     this.scope = "agent"; this.view = "graph"; this.fileTab = "core";

@@ -105,6 +105,11 @@ Herdr desktop app.
 - `layouts/loci.json` is a clone of Herdr's `main` layout with a Memory button in the tab bar and
   a hidden `letta-memory-panel` column. `tools/patch-layout.py` adds those nodes (and, if you have
   the skillshare panel installed, its button and panel too) to a layout idempotently.
+- **Keeps up with Herdr.** Herdr never updates a cloned layout, so on its own `loci` would keep
+  the old window after a Herdr update. On start the mod checks which Herdr version `loci` was
+  cloned from; after an update it rebuilds `loci` from the new `main` and carries over only the
+  tab-bar buttons and their panels (with your settings). Everything outside the Memory panel looks
+  like the new Herdr; the old file stays as `layouts/.loci.json.bak-<old version>`.
 
 ## Install
 
@@ -120,7 +125,8 @@ Herdr desktop app.
    overwrites yours; re-running only patches the Memory nodes and settings), checks the mod with
    `herdr-app check` and switches to `loci` the first time. `ctrl-shift-l` switches layouts.
 
-Re-run `./install.sh herdr` after pulling updates.
+Re-run `./install.sh herdr` after pulling Loci updates. Herdr updates need nothing: the layout
+follows them by itself.
 
 ## What it touches
 

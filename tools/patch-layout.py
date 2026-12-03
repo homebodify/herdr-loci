@@ -8,8 +8,9 @@ Usage: patch-layout.py <layout.json> [--skillshare] [--on <machine>] [--pinned "
 --pinned       agent names listed first in the panel's picker
 
 Idempotent: nodes that already exist are left alone, missing ones are added, so it can run after
-every install or Herdr update. Works on a clone of Herdr's `main` layout, where the tab bar is a
-single `tabs` block; that block is wrapped in a `tabs-row` row so buttons can sit beside it.
+every install. Works on a clone of Herdr's `main` layout, where the tab bar is a single `tabs`
+block; that block is wrapped in a `tabs-row` row so buttons can sit beside it. (Following Herdr
+updates is the mod's job: mods/letta-memory/follow-main.js rebuilds `loci` from the new `main`.)
 A backup `.<name>.json.bak-patch` is written next to the layout before the first change.
 """
 import json
@@ -61,6 +62,10 @@ def main(argv):
     body, _ = find(layout, "work-body")
     if not body:
         raise SystemExit("no 'work-body' row in this layout")
+    # Panels go right after Herdr's own side panel (Files/Changes), sharing its surface (in Herdr
+    # 0.1.20's main that is inside the rounded `sheet`); without one, at the end of the work area.
+    side, host = find(layout, "panel")
+    host = host if side else body
 
     wanted = [(MEMORY_TOGGLE, MEMORY_PANEL)] + ([(SKILLSHARE_TOGGLE, SKILLSHARE_PANEL)] if with_skillshare else [])
     for toggle, panel in wanted:
@@ -68,7 +73,10 @@ def main(argv):
             row["children"].append(json.loads(json.dumps(toggle)))
             changed.append(toggle["id"])
         if not find(layout, panel["id"])[0]:
-            body["children"].append(json.loads(json.dumps(panel)))
+            ours = [c for c in host["children"] if c["id"] in ("letta-memory-panel", "skillshare-panel")]
+            after = ours[-1] if ours else side
+            at = host["children"].index(after) + 1 if after else len(host["children"])
+            host["children"].insert(at, json.loads(json.dumps(panel)))
             changed.append(panel["id"])
 
     block, _ = find(layout, "letta-memory")

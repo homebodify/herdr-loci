@@ -14,8 +14,10 @@ Memory page of Letta's web app; the core/external rule follows letta-code's `mem
 - **Tab bar**: Herdr's tabs, then a `Memory` pill button (26px high, 15px brain icon, text 12px;
   `selected` background when the panel is open, `chrome` otherwise). If the skillshare panel is
   installed, its button sits to the right.
-- **Memory panel**: a right-hand column, 1000px by default (min 340, max 1700), hidden until the
-  button is pressed. Background `canvas`; content in rounded cards (radius 10, 1px `border`).
+- **Everything else** is Herdr's `main` as shipped, and stays so after Herdr updates (see
+  "Following Herdr updates" below).
+- **Memory panel**: a right-hand column inside Herdr's rounded work surface, after the
+  Files/Changes panel, 1000px by default (min 340, max 1700), hidden until the button is pressed. Background `canvas`; content in rounded cards (radius 10, 1px `border`).
   - **Header**: brain icon; an agent pill (name, `local`/`cloud`, chevron) that opens a dropdown;
     a pill with the machine name; on the right a "Search memory" input, refresh and close icons.
   - **Tabs**: "<Agent>'s memory" / "Shared memory" (underline on the chosen one); on the right a
@@ -74,13 +76,22 @@ Memory page of Letta's web app; the core/external rule follows letta-code's `mem
 
 ## Built from
 
-- **Layout** `layouts/loci.json`: a clone of `main`. The `tabs` block is wrapped in a `tabs-row`
-  row with `letta-memory-toggle` (block, 96px, mod `letta-memory`, props `{role: "toggle"}`);
-  `work-body` gets a last child `letta-memory-panel` (column, hidden, 1000px) holding block
-  `letta-memory` with props `{on, pinned}`: `on` names a Herdr machine (`hc machine ls`) whose
-  agents to show (null: this computer), `pinned` lists agent names to list first.
+- **Layout** `layouts/loci.json`: a clone of `main` (Herdr 0.1.20, `cloned_from: {name: "main",
+  version: "0.1.20"}`). The `tabs` block is wrapped in a `tabs-row` row with
+  `letta-memory-toggle` (block, 96px, mod `letta-memory`, props `{role: "toggle"}`); right after
+  Herdr's own side panel `panel` (inside the rounded `sheet`) comes `letta-memory-panel` (column,
+  hidden, 1000px, min 340, max 1700) holding block `letta-memory` with props `{on, pinned}`: `on`
+  names a Herdr machine (`hc machine ls`) whose agents to show (null: this computer), `pinned`
+  lists agent names to list first. Everything else is `main` as shipped.
+- **Following Herdr updates**: Herdr never updates a clone, so the toggle block runs
+  `follow-main.js` once on start: when `layouts/loci.json` says `cloned_from` main at a version
+  other than `updates().app.version`, it rebuilds `loci` from the current `layouts/main.json`,
+  carrying over only the buttons beside `tabs` in `tabs-row` and the panels holding their mods,
+  unchanged. It writes with `writeTextFile(path, text, expected)`, keeps the old file as
+  `layouts/.loci.json.bak-<old version>` and posts a `notify()`. Saved clicks
+  (`layouts/.state`) are untouched. `tools/patch-layout.py` adds the same nodes to any `main` clone.
 - **Mod** `mods/letta-memory/`: `main.js` (the view; roles `toggle` and panel), `force.js` (box
-  packing on a spiral and the per-box force simulation), `mod.json`
+  packing on a spiral and the per-box force simulation), `follow-main.js` (above), `mod.json`
   (`{"place":"none","title":"Memory","focusable":true}`), `icons/*.svg`. Uses `exec(..., {on})`,
   `run("layout.toggle"|"layout.hide")`, `machines()`, `layout()`, `shared/setShared`, `theme()`,
   `settings()`, `nextCommand()`; gpui-kit `PathBuilder` + `window.paint_path` for lines,
@@ -102,7 +113,10 @@ Memory page of Letta's web app; the core/external rule follows letta-code's `mem
 - Size the line layer with `size_full()`; sizing it from the measured size feeds back and grows.
 - In click handlers use the handler's own `cx`; long lists must be virtual (`uniform_list`) or the
   drifting graph's redraws make the whole panel lag.
-- Agents without a memory folder on that machine don't appear. Read-only: nothing is saved.
+- Agents without a memory folder on that machine don't appear. The panel is read-only; the only
+  file the mod writes is `layouts/loci.json` (and its backup) after a Herdr update. Structure
+  edits you made to `loci` outside the buttons and their panels are replaced then: they stay in
+  the backup.
 
 ## Done when
 
@@ -115,3 +129,6 @@ Memory page of Letta's web app; the core/external rule follows letta-code's `mem
   agent; clicking a day filters the timeline; a change shows its diff with line numbers.
 - Typing in Search dims non-matching dots and shortens Files and the timeline; Health lists issues
   and rings the flagged dots; below 960px the cards stack.
+- After a Herdr update, `loci` looks like the new `main` (sidebar, tab bar, panes) with the Memory
+  button and panel still in place, `cloned_from.version` matches the app, and a backup
+  `layouts/.loci.json.bak-<old version>` exists.
