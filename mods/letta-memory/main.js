@@ -345,7 +345,7 @@ export default class LettaMemory extends View {
           setShared(RECORD, null);
           notify(rec.undo
             ? { title: `Back to Loci v${VERSION}`, body: "The update was undone.", level: "info" }
-            : { title: `Updated Loci to v${VERSION}`, body: [`Your previous files are in mods/letta-memory/.bak-update-${rec.from}.`, rec.helper].filter(Boolean).join(" "),
+            : { title: `Updated Loci to v${VERSION}`, body: [`Click this notice to undo. Your previous files are in mods/letta-memory/.bak-update-${rec.from}.`, rec.helper].filter(Boolean).join(" "),
                 level: rec.helper ? "warning" : "success", action: { name: "letta-memory.undo-update" } });
           if (!rec.undo) setShared("lettaMemory.undoFrom.v1", rec.from);
         } else if (Date.now() - (rec.at ?? 0) > 5 * 60000) setShared(RECORD, null); // never finished
@@ -419,7 +419,11 @@ export default class LettaMemory extends View {
   updateCard(t) {
     const tag = this.newer();
     if (!this.upd.open || !tag) return null;
-    const notes = String(this.upd.notes ?? "").split("\n").map((l) => l.trimEnd()).filter((l) => l.trim()).slice(0, 10);
+    // Release notes: a wrapped line (indented) joins the line above it; at most 10 lines.
+    const notes = String(this.upd.notes ?? "").split("\n").reduce((out, l) => {
+      if (/^\s+\S/.test(l) && out.length) out[out.length - 1] += " " + l.trim(); else if (l.trim()) out.push(l.trim());
+      return out;
+    }, []).slice(0, 10);
     const button = (id, label, primary, onClick) => h_flex().id(id).h(28).px(12).flex_none().items_center().rounded(7).border_1()
       .border_color(primary ? HEAT : t.border).bg(primary ? HEAT : t.background).text_size(S().secondary)
       .text_color(primary ? "#ffffff" : t.foreground).cursor_pointer().hover((s) => s.opacity(0.9)).on_mouse_down("left", stop).on_click(onClick).child(label);
