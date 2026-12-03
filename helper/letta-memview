@@ -24,7 +24,7 @@ import sys
 import time
 import urllib.request
 
-VERSION = "0.1.0"  # the Loci release this helper shipped with; tools/release.sh sets it
+VERSION = "0.1.1"  # the Loci release this helper shipped with; tools/release.sh sets it
 HOME = os.path.expanduser("~")
 LOCAL_ROOT = os.path.join(HOME, ".letta/lc-local-backend")
 CLOUD_ROOT = os.path.join(HOME, ".letta/agents")
