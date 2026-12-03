@@ -83,13 +83,19 @@ Memory page of Letta's web app; the core/external rule follows letta-code's `mem
   hidden, 1000px, min 340, max 1700) holding block `letta-memory` with props `{on, pinned}`: `on`
   names a Herdr machine (`hc machine ls`) whose agents to show (null: this computer), `pinned`
   lists agent names to list first. Everything else is `main` as shipped.
-- **Following Herdr updates**: Herdr never updates a clone, so the toggle block runs
-  `follow-main.js` once on start: when `layouts/loci.json` says `cloned_from` main at a version
-  other than `updates().app.version`, it rebuilds `loci` from the current `layouts/main.json`,
-  carrying over only the buttons beside `tabs` in `tabs-row` and the panels holding their mods,
-  unchanged. It writes with `writeTextFile(path, text, expected)`, keeps the old file as
-  `layouts/.loci.json.bak-<old version>` and posts a `notify()`. Saved clicks
+- **Following Herdr updates**: `loci` = Herdr's current `main` + Loci's parts. The parts are
+  listed once, in `PARTS` in `follow-main.js` (the Memory button in the tab bar, the Memory panel
+  beside Herdr's side panel). Herdr never updates a clone, so the toggle block runs `followMain()`
+  once on start and rebuilds `loci` from the current `layouts/main.json` when its
+  `cloned_from.version` differs from `updates().app.version`, or when `PARTS` changed since the
+  last build (shared key `lettaMemory.lociParts.v1`; on the first run it only records it). Each
+  part keeps its node from the old layout (sizes, props); other mods' buttons beside `tabs` and
+  their panels are carried over unchanged. It writes with `writeTextFile(path, text, expected)`,
+  keeps the old file as `layouts/.loci.json.bak-<old version>` and posts a `notify()` ("Loci now
+  follows Herdr <version>"). When `main` lacks `tabs` or `work-body`, `loci` stays as it is and a
+  warning ("Loci couldn't follow Herdr <version>") shows once per version. Saved clicks
   (`layouts/.state`) are untouched. `tools/patch-layout.py` adds the same nodes to any `main` clone.
+  To move or add a Loci part, change `PARTS`, not `loci.json` by hand.
 - **Mod** `mods/letta-memory/`: `main.js` (the view; roles `toggle` and panel), `force.js` (box
   packing on a spiral and the per-box force simulation), `follow-main.js` (above), `mod.json`
   (`{"place":"none","title":"Memory","focusable":true}`), `icons/*.svg`. Uses `exec(..., {on})`,

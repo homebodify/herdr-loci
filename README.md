@@ -109,7 +109,10 @@ Herdr desktop app.
   the old window after a Herdr update. On start the mod checks which Herdr version `loci` was
   cloned from; after an update it rebuilds `loci` from the new `main` and carries over only the
   tab-bar buttons and their panels (with your settings). Everything outside the Memory panel looks
-  like the new Herdr; the old file stays as `layouts/.loci.json.bak-<old version>`.
+  like the new Herdr; the old file stays as `layouts/.loci.json.bak-<old version>`, and a notice
+  says so. If a Herdr update changes the window too much to rebuild, `loci` keeps its previous
+  look and a notice says that instead. Loci's own parts are listed in one place (`PARTS` in
+  `mods/letta-memory/follow-main.js`); to move or add one, change that list, not the layout file.
 
 ## Install
 
