@@ -1,6 +1,13 @@
 # Changelog
 
-Each release's section becomes its GitHub release notes (`tools/release.sh`).
+Each release's section becomes its GitHub release notes (`tools/release.sh`) and is what the
+panel's Update card shows, so write it for the person deciding whether to update.
+
+Versions are `0.minor.patch`; the first number stays 0.
+- **minor** (0.x.0): new features, visible design changes, Loci's parts moving in the window
+  (`PARTS`), or helper commands changing. The panel asks for a helper update when the helper's
+  minor is older.
+- **patch** (0.x.y): fixes, wording and docs, small adjustments.
 
 ## 0.1.0
 
@@ -14,3 +21,6 @@ The first numbered release.
   parts (Memory button and panel), with a notice; if a Herdr update can't be followed, the layout
   stays as it was and a warning says so.
 - Version numbers in the panel and the helper (`letta-memview version`).
+- Updates: when a newer release is out, the Memory button gets a dot and the panel an "Update to
+  vX" button. Updating replaces the panel and the helper, keeps the previous files, and can be
+  undone from the notice.

@@ -14,7 +14,7 @@ import { exec, readTextFile, appHome, shared, setShared } from "herdr";
 import { VERSION } from "./version.js";
 
 export const REPO = "https://github.com/homebodify/herdr-loci";
-const TARBALL = (tag) => `https://codeload.github.com/homebodify/herdr-loci/tar.gz/refs/tags/${tag}`;
+export const TARBALL = (tag) => `https://codeload.github.com/homebodify/herdr-loci/tar.gz/refs/tags/${tag}`;
 const CHECK = "lettaMemory.update.v1";      // { checked, latest, notes }
 export const RECORD = "lettaMemory.updating.v1"; // { from, to, at, helper } while/after an update
 const HOUR = 3600 * 1000;
@@ -53,7 +53,7 @@ export async function checkLatest(force = false) {
 }
 
 // sh -c MOD_UPDATE <tag> <from> <url> <app home>: replaces this computer's mods/letta-memory with the release's.
-const MOD_UPDATE = `set -e
+export const MOD_UPDATE = `set -e
 tag=$1; from=$2; url=$3; home=$4; dest="$home/mods/letta-memory"
 grep -qsF "\\"$from\\"" "$dest/version.js" || { echo "mods/letta-memory doesn't hold Loci $from; update it by hand" >&2; exit 1; }
 t=$(mktemp -d "\${TMPDIR:-/tmp}/loci-update.XXXXXX"); trap 'rm -rf "$t"' EXIT
@@ -68,7 +68,7 @@ cp "$src/main.js" "$dest/main.js"; cp "$src/version.js" "$dest/version.js"`;
 
 // sh -c HELPER_UPDATE <tag> <url>: replaces letta-memview on this machine (the agents' machine).
 // Prints "updated <version>", "source <path>" (a git checkout: left alone) or fails.
-const HELPER_UPDATE = `set -e
+export const HELPER_UPDATE = `set -e
 PATH="$HOME/.local/bin:$PATH"; tag=$1; url=$2
 p=$(command -v letta-memview) || { echo "letta-memview isn't installed on this machine" >&2; exit 1; }
 real=$(readlink -f "$p" 2>/dev/null || python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$p")
@@ -83,7 +83,7 @@ cp "$src" "$real.tmp" && chmod +x "$real.tmp" && mv "$real.tmp" "$real"
 echo "updated $("$real" version)"`;
 
 // sh -c MOD_UNDO <version> <app home>: puts back the files kept by the update from <version>.
-const MOD_UNDO = `set -e
+export const MOD_UNDO = `set -e
 from=$1; home=$2; dest="$home/mods/letta-memory"; bak="$dest/.bak-update-$from"
 [ -d "$bak" ] || { echo "no copy of Loci $from to go back to" >&2; exit 1; }
 for f in "$bak"/*; do case "\${f##*/}" in main.js|version.js) ;; *) cp -R "$f" "$dest/" ;; esac; done

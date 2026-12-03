@@ -12,14 +12,22 @@ Memory page of Letta's web app; the core/external rule follows letta-code's `mem
 ## What you see
 
 - **Tab bar**: Herdr's tabs, then a `Memory` pill button (26px high, 15px brain icon, text 12px;
-  `selected` background when the panel is open, `chrome` otherwise). If the skillshare panel is
-  installed, its button sits to the right.
+  `selected` background when the panel is open, `chrome` otherwise; a 6px orange dot after the
+  text when a newer Loci release waits). If the skillshare panel is installed, its button sits to
+  the right.
 - **Everything else** is Herdr's `main` as shipped, and stays so after Herdr updates (see
   "Following Herdr updates" below).
 - **Memory panel**: a right-hand column inside Herdr's rounded work surface, after the
   Files/Changes panel, 1000px by default (min 340, max 1700), hidden until the button is pressed. Background `canvas`; content in rounded cards (radius 10, 1px `border`).
   - **Header**: brain icon; an agent pill (name, `local`/`cloud`, chevron) that opens a dropdown;
-    a pill with the machine name; on the right a "Search memory" input, refresh and close icons.
+    a pill with the machine name; on the right, when a newer release exists, an "Update to vX"
+    pill (24px, radius 12, `#f97316` text and 55% border on an 8% fill), or "Update helper" in
+    `ansi3` when the helper is older than the panel's minor version; then a "Search memory"
+    input, refresh and close icons.
+  - **Update card**: under the header at the right, 380px, the dropdown's look: "Update Loci to
+    vX", "You have vY.", up to 10 lines of the release notes, where the current files are kept,
+    an error line in `ansi1` if it failed, and "Not now" / "Update" (orange fill) at the bottom
+    right.
   - **Tabs**: "<Agent>'s memory" / "Shared memory" (underline on the chosen one); on the right a
     Graph / Files / Health switch ("Health N" counts the issues that are not low severity).
   - **Arrangement**: at 960px and wider the left card (graph/files/health) and the right card
@@ -96,15 +104,30 @@ Memory page of Letta's web app; the core/external rule follows letta-code's `mem
   warning ("Loci couldn't follow Herdr <version>") shows once per version. Saved clicks
   (`layouts/.state`) are untouched. `tools/patch-layout.py` adds the same nodes to any `main` clone.
   To move or add a Loci part, change `PARTS`, not `loci.json` by hand.
+- **Updates** (`update.js`, after skillshare's "Update panel"): `version.js` holds the release
+  the panel shipped with (`tools/release.sh` sets it and the helper's `VERSION`). While the panel
+  is shown it asks, at most hourly (cached in shared `lettaMemory.update.v1`), where
+  `github.com/<owner>/herdr-loci/releases/latest` redirects (`curl -I`, no API token), and the
+  release notes from the API. A newer tag shows the pill and the dot. "Update" runs, on this
+  computer: (1) on the agents' machine, replace `letta-memview` with the release's, keeping
+  `<path>.bak-update-<old>`, unless it is a symlink into a git checkout (then it says to
+  `git pull`); (2) download the tag's tarball, check `mods/letta-memory/version.js` holds this
+  version, copy the folder once to `.bak-update-<version>` (hidden, not loaded), copy the new
+  files with `main.js` after its modules and `version.js` last. Saving reloads the panel; the new
+  build finds `{from, to, at, helper}` in shared `lettaMemory.updating.v1` and posts "Updated Loci
+  to vX" with an Undo action (`letta-memory.undo-update`, which copies the backup back). A
+  `.loci-dev` file in the mod folder (written by `install.sh` from a checkout) turns the offers
+  off. Commands: `check-update`, `update-open`, `update-go`, `undo-update`, `update-helper`.
 - **Mod** `mods/letta-memory/`: `main.js` (the view; roles `toggle` and panel), `force.js` (box
-  packing on a spiral and the per-box force simulation), `follow-main.js` (above), `mod.json`
+  packing on a spiral and the per-box force simulation), `follow-main.js`, `update.js` and
+  `version.js` (above), `mod.json`
   (`{"place":"none","title":"Memory","focusable":true}`), `icons/*.svg`. Uses `exec(..., {on})`,
   `run("layout.toggle"|"layout.hide")`, `machines()`, `layout()`, `shared/setShared`, `theme()`,
   `settings()`, `nextCommand()`; gpui-kit `PathBuilder` + `window.paint_path` for lines,
   `uniform_list` + `Scrollbar` for the timeline, `TextView.markdown` for files, `on_scroll_wheel`,
   `on_mouse_down/move/up`, `on_mouse_down_out`, `cx.write_to_clipboard`.
 - **Helper** `helper/letta-memview` (Python 3 stdlib, run on the agents' machine): `agents`,
-  `tree`, `read`, `history`, `diff`, `graph`, `overview`, `health` (JSON). Reads Letta Code memory folders;
+  `tree`, `read`, `history`, `diff`, `graph`, `overview`, `health` (JSON), `version`. Reads Letta Code memory folders;
   cloud agents through their git clones at `origin/main`.
 
 ## Watch out
@@ -119,8 +142,13 @@ Memory page of Letta's web app; the core/external rule follows letta-code's `mem
 - Size the line layer with `size_full()`; sizing it from the measured size feeds back and grows.
 - In click handlers use the handler's own `cx`; long lists must be virtual (`uniform_list`) or the
   drifting graph's redraws make the whole panel lag.
-- Agents without a memory folder on that machine don't appear. The panel is read-only; the only
-  file the mod writes is `layouts/loci.json` (and its backup) after a Herdr update. Structure
+- The mod **reaches the network**: at most hourly it asks GitHub (`curl`) whether a newer Loci
+  release exists, and when you press Update it downloads that release and **replaces its own
+  files** and the helper (`curl`, `tar`; backups kept, Undo available). Nothing updates without
+  the press.
+- Agents without a memory folder on that machine don't appear. The panel is read-only; besides
+  an update you started, the only file the mod writes is `layouts/loci.json` (and its backup)
+  after a Herdr update. Structure
   edits you made to `loci` outside the buttons and their panels are replaced then: they stay in
   the backup.
 
@@ -135,6 +163,10 @@ Memory page of Letta's web app; the core/external rule follows letta-code's `mem
   agent; clicking a day filters the timeline; a change shows its diff with line numbers.
 - Typing in Search dims non-matching dots and shortens Files and the timeline; Health lists issues
   and rings the flagged dots; below 960px the cards stack.
+- With `version.js` below the latest release (and no `.loci-dev`), the header shows "Update to vX"
+  and the Memory button a dot; Update replaces the files, keeps `.bak-update-<version>`, and the
+  reloaded panel says "Updated Loci to vX"; its Undo puts the old version back.
+  `tests/update-scripts.sh` runs the install, helper and undo scripts against a real download.
 - After a Herdr update, `loci` looks like the new `main` (sidebar, tab bar, panes) with the Memory
   button and panel still in place, `cloned_from.version` matches the app, and a backup
   `layouts/.loci.json.bak-<old version>` exists.

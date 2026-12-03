@@ -155,14 +155,27 @@ Health clip), `~/.config/letta-memview/extra.json` in that home lists them, and
 `herdr-app shot` frames while a driver script runs mod commands, then writes the MP4 and GIF
 (ffmpeg).
 
+## Updates
+
+When a newer Loci release is out, the Memory button gets a small dot and the panel an **Update to
+vX** button with the release notes. Updating replaces the panel and the helper on the agents'
+machine, keeps your previous files (`mods/letta-memory/.bak-update-<version>`), and the notice
+afterwards has **Undo**. Nothing updates until you press it. The panel asks GitHub at most once
+an hour. A copy installed with `./install.sh` from a checkout is a developer's install and gets
+no offers; update it with `git pull` and `./install.sh herdr`.
+
 ## Releasing
+
+Versions are `0.minor.patch`: minor for new features, visible design changes, moved parts or
+changed helper commands; patch for fixes and small adjustments (see `CHANGELOG.md`).
 
 1. Write the release's section in `CHANGELOG.md` (`## x.y.z`) and commit it.
 2. `tools/release.sh x.y.z --dry-run` runs every check without publishing; `tools/check.sh`
    alone runs the checks: no personal data (generic patterns, this machine's user and host
    name, and the values in your `local.env`, including `LOCI_PRIVATE_WORDS`), JSON and helper
    parse, the panel and helper versions agree, `node tests/follow-main.test.mjs`, and
-   `herdr-app check`. It lists pictures and videos changed since the last release to look at.
+   `herdr-app check`. `tests/update-scripts.sh` checks the update scripts against a real
+   download (run it before a release that changes `update.js`). It lists pictures and videos changed since the last release to look at.
 3. `tools/release.sh x.y.z` sets the version in the panel and the helper, commits, tags
    `vx.y.z`, pushes to every remote and creates the GitHub release with the changelog section.
 
