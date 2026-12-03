@@ -8,8 +8,10 @@
 import { View, div, svg, PathBuilder, uniform_list } from "gpui-kit";
 import { createSim, step, collide, pin, ALPHA_MIN } from "./force.js";
 import { followMain } from "./follow-main.js";
+import { VERSION } from "./version.js";
+import { checkLatest, compare, helperTooOld, isDevInstall, update, updateHelper, undo, RECORD } from "./update.js";
 import { v_flex, h_flex, TextView, Scrollbar, InputState, Input } from "gpui-base";
-import { exec, run, machines, shared, setShared, theme, settings, layout, nextCommand, props as blockProps } from "herdr";
+import { exec, run, machines, shared, setShared, theme, settings, layout, nextCommand, notify, props as blockProps } from "herdr";
 
 const PANEL = "letta-memory-panel";
 const PICKED = "lettaMemory.agent.v1";
@@ -81,12 +83,15 @@ const groupLabel = (g) => g.replace(/[-_]/g, " ").toUpperCase();
 
 function toggle(side) {
   const t = theme(), node = find(layout(), PANEL), on = node && !node.hidden;
+  // A dot when a newer Loci release waits (the panel checks; see update.js).
+  const latest = shared("lettaMemory.update.v1")?.latest, waiting = !shared("lettaMemory.dev.v1") && latest && compare(latest, VERSION) > 0;
   return h_flex().size_full().when(side === "left", (el) => el.pl(10)).when(side !== "left", (el) => el.pr(6)).items_center().bg(t.chrome).border_b(1).border_color(t.border)
     .child(h_flex().id("toggle-letta-memory").h(26).px(8).gap(5).flex_none().items_center().rounded(6)
       .text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
       .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
       .on_click(() => run("layout.toggle", { id: PANEL }))
-      .child(icon("mark", 15, on ? t.foreground : t.muted)).child("Memory"));
+      .child(icon("mark", 15, on ? t.foreground : t.muted)).child("Memory")
+      .children(waiting ? [div().size(6).rounded_full().bg(HEAT)] : []));
 }
 
 // A row of text tabs with a line under the chosen one.
@@ -166,6 +171,11 @@ export default class LettaMemory extends View {
       cx.notify();
     });
     cx.timer.every(60000, (cx) => { if (!hidden()) this.loadAgent(cx, this.agentId, false); });
+    // Updates (update.js): a newer release, this install's kind, the helper's version, and the
+    // result of an update that reloaded this panel.
+    this.upd = { latest: null, notes: null, dev: false, open: false, busy: false, error: null, helper: undefined, helperNote: null };
+    this.startUpdates(cx);
+    cx.timer.every(15 * 60000, (cx) => { if (!hidden()) this.checkUpdate(cx, false); });
     cx.timer.every(500, (cx) => {
       const h = hidden(); if (this.wasHidden && !h) this.loadAgents(cx); this.wasHidden = h;
       // Health results arrive in the background; redraw once when a new one lands.
@@ -203,6 +213,11 @@ export default class LettaMemory extends View {
           else this.heatTip = this.heatTip ? null : key ? { key, n, c: Math.max(0, WEEKS - 1 - Math.floor((Date.now() / 1000 - new Date(`${key}T12:00:00`).getTime() / 1000) / 604800)), r: new Date(`${key}T12:00:00`).getDay() } : null;
         }
         else if (c === "refresh") this.loadAgents(cx);
+        else if (c === "check-update") this.checkUpdate(cx, true);
+        else if (c === "update-open") this.upd.open = !this.upd.open;
+        else if (c === "update-go") this.startUpdate(cx);
+        else if (c === "undo-update") this.undoUpdate(cx);
+        else if (c === "update-helper") this.fixHelper(cx);
         cx.notify();
       }
     });
@@ -319,13 +334,116 @@ export default class LettaMemory extends View {
     this.loadAgent(cx, id, true);
   }
 
+  // ---- Updates ----
+
+  startUpdates(cx) {
+    cx.spawn(async (cx) => {
+      // An update or undo that reloaded this panel: say how it went, once.
+      const rec = shared(RECORD);
+      if (rec?.to) {
+        if (String(rec.to) === VERSION) {
+          setShared(RECORD, null);
+          notify(rec.undo
+            ? { title: `Back to Loci v${VERSION}`, body: "The update was undone.", level: "info" }
+            : { title: `Updated Loci to v${VERSION}`, body: [`Your previous files are in mods/letta-memory/.bak-update-${rec.from}.`, rec.helper].filter(Boolean).join(" "),
+                level: rec.helper ? "warning" : "success", action: { name: "letta-memory.undo-update" } });
+          if (!rec.undo) setShared("lettaMemory.undoFrom.v1", rec.from);
+        } else if (Date.now() - (rec.at ?? 0) > 5 * 60000) setShared(RECORD, null); // never finished
+      }
+      this.upd.dev = await isDevInstall();
+      setShared("lettaMemory.dev.v1", this.upd.dev);
+      try { const v = (await memview(["version"])).trim(); this.upd.helper = /^\d+\.\d+\.\d+$/.test(v) ? v : null; } catch { this.upd.helper = null; }
+      cx.notify();
+      await this.checkUpdate(cx, false);
+    });
+  }
+
+  async checkUpdate(cx, force) {
+    if (this.upd.dev && !force) return;
+    try {
+      const r = await checkLatest(force);
+      this.upd.latest = r.latest; this.upd.notes = r.notes;
+    } catch { /* offline: try again later */ }
+    cx.notify();
+  }
+
+  newer() { return this.upd.latest && compare(this.upd.latest, VERSION) > 0 ? this.upd.latest : null; }
+
+  startUpdate(cx) {
+    const tag = this.newer();
+    if (!tag || this.upd.busy) return;
+    this.upd.busy = true; this.upd.error = null; cx.notify();
+    cx.spawn(async (cx) => {
+      // On success the new files reload this panel and this task ends; the new build reports.
+      try { await update(tag, hostOn()); }
+      catch (e) { this.upd.busy = false; this.upd.error = String(e?.message ?? e); cx.notify(); }
+    });
+  }
+
+  undoUpdate(cx) {
+    const from = shared("lettaMemory.undoFrom.v1");
+    if (!from) { notify({ title: "Nothing to undo", body: "No Loci update was installed from this panel.", level: "info" }); return; }
+    cx.spawn(async () => {
+      try { await undo(from); }
+      catch (e) { notify({ title: "Couldn't undo the update", body: String(e?.message ?? e), level: "warning" }); }
+    });
+  }
+
+  fixHelper(cx) {
+    if (this.upd.busy) return;
+    this.upd.busy = true; cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const out = await updateHelper(hostOn());
+        if (out.startsWith("source ")) notify({ title: "The helper is a source install", body: `Update it with git pull: ${out.slice(7)}`, level: "info" });
+        else notify({ title: "Helper updated", body: out.replace(/^updated /, "letta-memview "), level: "success" });
+        this.upd.helper = (await memview(["version"])).trim();
+      } catch (e) { notify({ title: "Couldn't update the helper", body: String(e?.message ?? e), level: "warning" }); }
+      this.upd.busy = false; cx.notify();
+    });
+  }
+
+  // The header's update buttons: a newer release, or a helper too old for this panel.
+  updateButtons(t) {
+    const pill = (id, label, color, onClick) => h_flex().id(id).h(24).px(9).gap(5).flex_none().items_center().rounded(12).border_1()
+      .border_color(alpha(color, 0.55)).bg(alpha(color, 0.08)).text_size(S().label).text_color(color).cursor_pointer()
+      .hover((s) => s.bg(alpha(color, 0.16))).on_mouse_down("left", stop).on_click(onClick).child(label);
+    const out = [], tag = this.newer();
+    if (tag && !this.upd.dev) out.push(pill("lm-update", `Update to ${tag}`, HEAT, (_e, cx) => { this.upd.open = !this.upd.open; cx.notify(); }));
+    else if (!this.upd.dev && this.upd.helper !== undefined && helperTooOld(this.upd.helper))
+      out.push(pill("lm-helper", this.upd.busy ? "Updating helper…" : "Update helper", t.ansi3 ?? HEAT, (_e, cx) => this.fixHelper(cx)));
+    return out;
+  }
+
+  // A card under the header: what the update brings, where the old files go, Update / Not now.
+  updateCard(t) {
+    const tag = this.newer();
+    if (!this.upd.open || !tag) return null;
+    const notes = String(this.upd.notes ?? "").split("\n").map((l) => l.trimEnd()).filter((l) => l.trim()).slice(0, 10);
+    const button = (id, label, primary, onClick) => h_flex().id(id).h(28).px(12).flex_none().items_center().rounded(7).border_1()
+      .border_color(primary ? HEAT : t.border).bg(primary ? HEAT : t.background).text_size(S().secondary)
+      .text_color(primary ? "#ffffff" : t.foreground).cursor_pointer().hover((s) => s.opacity(0.9)).on_mouse_down("left", stop).on_click(onClick).child(label);
+    return v_flex().absolute().top(42).right(10).w(380).p(14).gap(10).rounded(10).border_1().border_color(t.input ?? t.border)
+      .bg(t.popover ?? t.chrome).shadow_lg()
+      .on_mouse_down_out((_e, cx) => { if (!this.upd.busy) { this.upd.open = false; cx.notify(); } })
+      .child(div().font_semibold().child(`Update Loci to ${tag}`))
+      .child(div().text_size(S().label).text_color(t.muted).child(`You have v${VERSION}.`))
+      .children(notes.length ? [v_flex().gap(2).text_size(S().secondary).text_color(alpha(t.foreground, 0.85)).children(notes.map((l) => div().child(l)))] : [])
+      .child(div().text_size(S().label).text_color(t.muted)
+        .child(`Your current files are kept in mods/letta-memory/.bak-update-${VERSION}, so you can undo it. The helper on ${hostOn() ?? "this machine"} is updated too.`))
+      .children(this.upd.error ? [div().text_size(S().label).text_color(t.ansi1).child(this.upd.error)] : [])
+      .child(h_flex().gap(8).justify_end()
+        .child(button("lm-update-later", "Not now", false, (_e, cx) => { this.upd.open = false; cx.notify(); }))
+        .child(button("lm-update-go", this.upd.busy ? "Updating…" : "Update", true, (_e, cx) => this.startUpdate(cx))));
+  }
+
   render(cx) {
     if (this.role === "toggle") return toggle(blockProps()?.side);
     const t = theme(), agent = [...this.agents, ...this.subagents].find((a) => a.id === this.agentId), wide = panelWidth() >= WIDE;
     // The agent picker is a dropdown over the panel, so the view under it stays put.
     const root = v_flex().relative().size_full().min_h(0).bg(t.canvas ?? t.background).text_size(S().body).text_color(t.foreground)
       .child(this.header(t, agent, wide, cx));
-    return root.child(this.content(t, agent, wide)).children(this.picking ? [this.agentMenu(t)] : []);
+    return root.child(this.content(t, agent, wide)).children(this.picking ? [this.agentMenu(t)] : []).children([this.updateCard(t)].filter(Boolean));
   }
 
   content(t, agent, wide) {
@@ -367,6 +485,7 @@ export default class LettaMemory extends View {
           .child(icon(this.picking ? "chevron-down" : "chevron-right", 13, t.muted)))
         .child(h_flex().h(20).px(8).items_center().rounded(10).bg(t.selected).text_size(S().label).text_color(t.muted).child(hostOn() ?? "this machine"))
         .child(div().flex_1())
+        .children(this.updateButtons(t))
         .child(this.searchBox(t))
         .child(iconButton("lm-refresh", "refresh", (_e, cx) => { this.data.delete(this.agentId); this.loadAgents(cx); }))
         .child(iconButton("lm-close", "close", () => run("layout.hide", { id: PANEL }))))

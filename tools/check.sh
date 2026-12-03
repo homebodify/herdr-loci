@@ -30,7 +30,8 @@ IFS=',' read -r -a pinned <<< "${LOCI_PINNED:-}"; words+=("${pinned[@]}")
 IFS=',' read -r -a extra <<< "${LOCI_PRIVATE_WORDS:-}"; words+=("${extra[@]}")
 for w in "${words[@]}"; do
   w="$(echo "$w" | xargs)"; [ ${#w} -ge 3 ] || continue
-  h=$(echo "$files" | xargs grep -n -I -w -F -- "$w" 2>/dev/null)
+  # The repo's own public address (owner/herdr-loci on GitHub) is allowed; anything else is not.
+  h=$(echo "$files" | xargs grep -n -I -w -F -- "$w" 2>/dev/null | sed -E 's#(codeload\.|api\.)?github\.com/(repos/)?[A-Za-z0-9-]+/herdr-loci##g' | grep -w -F -- "$w")
   [ -n "$h" ] && { bad "private word found (from this machine or local.env):"; echo "$h" | sed 's/^/     /'; }
 done
 [ $fail = 0 ] && ok "no personal data in $(echo "$files" | wc -l) text files (tracked and new)"

@@ -36,6 +36,9 @@ case "${1:-}" in
       cp -r "$here"/mods/letta-memory/*.js "$here/mods/letta-memory/mod.json" "$here/mods/letta-memory/icons" "$HOME/$dest/mods/letta-memory/"
       cp "$here/layouts/loci.json" "$here/layouts/loci.png" "$here/tools/patch-layout.py" "$HOME/$dest/.loci/"
     fi
+    # Installed from a checkout: mark it a developer's install, so the panel offers no updates
+    # that would overwrite work in progress (see mods/letta-memory/update.js).
+    run "echo 'installed by install.sh from a source checkout' > ~/$dest/mods/letta-memory/.loci-dev"
     run "export PATH=\"\$HOME/.local/bin:\$PATH\"; cd ~/$dest
       herdr-app check mods/letta-memory
       new=0; [ -f layouts/loci.json ] || { cp .loci/loci.json .loci/loci.png layouts/; new=1; }
