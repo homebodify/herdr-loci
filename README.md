@@ -155,6 +155,17 @@ Health clip), `~/.config/letta-memview/extra.json` in that home lists them, and
 `herdr-app shot` frames while a driver script runs mod commands, then writes the MP4 and GIF
 (ffmpeg).
 
+## Releasing
+
+1. Write the release's section in `CHANGELOG.md` (`## x.y.z`) and commit it.
+2. `tools/release.sh x.y.z --dry-run` runs every check without publishing; `tools/check.sh`
+   alone runs the checks: no personal data (generic patterns, this machine's user and host
+   name, and the values in your `local.env`, including `LOCI_PRIVATE_WORDS`), JSON and helper
+   parse, the panel and helper versions agree, `node tests/follow-main.test.mjs`, and
+   `herdr-app check`. It lists pictures and videos changed since the last release to look at.
+3. `tools/release.sh x.y.z` sets the version in the panel and the helper, commits, tags
+   `vx.y.z`, pushes to every remote and creates the GitHub release with the changelog section.
+
 ## Notes
 
 - Herdr's app zoom (`settings.zoom`) scales what a mod draws while sizes and pointer positions

@@ -10,6 +10,7 @@ Commands (all print JSON, except `read`):
   graph <agent-id>       nodes (core / external / skill), groups and reference edges
   overview <agent-id>    tree + graph + history in one call
   health <agent-id>      memory checks: broken refs, orphans, gone agents, format, size, sync, secrets
+  version                this helper's Loci version
 
 Local agents are read from their live memfs working tree. Cloud agents are read from
 `origin/main` after a `git fetch` (never the working tree, never a pull), so a diverged
@@ -23,6 +24,7 @@ import sys
 import time
 import urllib.request
 
+VERSION = "0.0.0"  # the Loci release this helper shipped with; tools/release.sh sets it
 HOME = os.path.expanduser("~")
 LOCAL_ROOT = os.path.join(HOME, ".letta/lc-local-backend")
 CLOUD_ROOT = os.path.join(HOME, ".letta/agents")
@@ -507,7 +509,9 @@ def main(argv):
     if not argv:
         raise SystemExit(__doc__)
     cmd = argv[0]
-    if cmd == "agents":
+    if cmd == "version":
+        print(VERSION)
+    elif cmd == "agents":
         agents = list_agents()
         names = {a["id"]: a["name"] for a in agents}
         rows = []
