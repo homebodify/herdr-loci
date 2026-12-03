@@ -4,3 +4,4 @@ HANDOFF.md
 .letta/
 mods/letta-memory/jsconfig.json
 __pycache__/
+mods/letta-memory/*.d.ts
