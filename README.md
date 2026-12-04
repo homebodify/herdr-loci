@@ -54,6 +54,10 @@ that were deleted, paths that are gone, files hidden from the agent because a fo
 the file with the problem shown above it; flagged files get a ring in the graph. "Copy cleanup
 request" hands the list to the agent, so the agent fixes its own memory.
 
+Health sees how the memory files are built, not how the agent behaves. If the agent keeps breaking
+a rule that is already in its memory, run Letta Code's `/doctor` with the problem, e.g.
+`/doctor keeps answering in English`. It also reads recent conversations to find why.
+
 ![Health](docs/media/health.gif)
 
 [Video (MP4)](docs/media/health.mp4)
