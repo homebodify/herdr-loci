@@ -81,17 +81,30 @@ const groupLabel = (g) => g.replace(/[-_]/g, " ").toUpperCase();
 
 // ---- The tab-bar button ----
 
+// The button copies the buttons of the tab bar it sits beside. Herdr's current main layout
+// (0.1.21+) draws that bar with sheet-tabs: borderless Files and Changes buttons centred in the
+// bottom 35 px (strip) of a 46 px bar. Older layouts use tabs: a centred 26 px button.
+function toggleLook(root) {
+  const row = (node) => (node?.children?.some((c) => c?.id === "letta-memory-toggle") ? node : (node?.children ?? []).reduce((found, c) => found ?? row(c), null));
+  return row(root)?.children.some((c) => c?.content?.mod === "sheet-tabs")
+    ? { strip: 35, pad: 12, h: 28, px: 9, gap: 6, rounded: 7, text: 12.5, icon: 14 }
+    : { strip: 0, pad: 10, h: 26, px: 8, gap: 5, rounded: 6, text: 12, icon: 15 };
+}
+
 function toggle(side) {
-  const t = theme(), node = find(layout(), PANEL), on = node && !node.hidden;
+  const t = theme(), root = layout(), node = find(root, PANEL), on = node && !node.hidden, look = toggleLook(root);
   // A dot when a newer Loci release waits (the panel checks; see update.js).
   const latest = shared("lettaMemory.update.v1")?.latest, waiting = !shared("lettaMemory.dev.v1") && latest && compare(latest, VERSION) > 0;
-  return h_flex().size_full().when(side === "left", (el) => el.pl(10)).when(side !== "left", (el) => el.pr(6)).items_center().bg(t.chrome).border_b(1).border_color(t.border)
-    .child(h_flex().id("toggle-letta-memory").h(26).px(8).gap(5).flex_none().items_center().rounded(6)
-      .text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
-      .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
-      .on_click(() => run("layout.toggle", { id: PANEL }))
-      .child(icon("mark", 15, on ? t.foreground : t.muted)).child("Memory")
-      .children(waiting ? [div().size(6).rounded_full().bg(HEAT)] : []));
+  const button = h_flex().id("toggle-letta-memory").h(look.h).px(look.px).gap(look.gap).flex_none().items_center().rounded(look.rounded)
+    .text_size(look.text).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
+    .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
+    .on_click(() => run("layout.toggle", { id: PANEL }))
+    .child(icon("mark", look.icon, on ? t.foreground : t.muted)).child("Memory")
+    .children(waiting ? [div().size(6).rounded_full().bg(HEAT)] : []);
+  const bar = h_flex().size_full().when(side === "left", (el) => el.pl(look.pad)).when(side !== "left", (el) => el.pr(look.strip ? 6 : look.pad)).bg(t.chrome);
+  return look.strip
+    ? bar.items_end().child(h_flex().h(look.strip).items_center().child(button))
+    : bar.items_center().border_b(1).border_color(t.border).child(button);
 }
 
 // A row of text tabs with a line under the chosen one.
@@ -177,7 +190,10 @@ export default class LettaMemory extends View {
     this.startUpdates(cx);
     cx.timer.every(15 * 60000, (cx) => { if (!hidden()) this.checkUpdate(cx, false); });
     cx.timer.every(500, (cx) => {
-      const h = hidden(); if (this.wasHidden && !h) this.loadAgents(cx); this.wasHidden = h;
+      const h = hidden(); if (this.wasHidden && !h) { this.retries = 0; this.loadAgents(cx); } this.wasHidden = h;
+      // The agent list failed or came back empty: retry after 5, 10, 20 … s (at most every 2 min).
+      if (!h && !this.loading && this.agents.length === 0 && this.errorAt
+        && Date.now() - this.errorAt > Math.min(120000, 5000 * 2 ** Math.max(0, (this.retries ?? 1) - 1))) this.loadAgents(cx);
       // Health results arrive in the background; redraw once when a new one lands.
       if (this.healthAt && this.healthAt !== this.healthSeen) { this.healthSeen = this.healthAt; cx.notify(); }
     });
@@ -254,7 +270,9 @@ export default class LettaMemory extends View {
         this.subagents = list.filter((a) => a.subagent).sort((a, b) => (a.parent ?? "").localeCompare(b.parent ?? "") || a.name.localeCompare(b.name));
         this.agents = list.filter((a) => a.name !== a.id && !a.subagent).sort((a, b) => pin(a) - pin(b) || a.name.localeCompare(b.name) || a.kind.localeCompare(b.kind));
         if (![...this.agents, ...this.subagents].some((a) => a.id === this.agentId)) this.agentId = this.agents[0]?.id ?? null;
-        this.loading = false; cx.notify();
+        this.loading = false; this.error = null;
+        if (!list.length) { this.errorAt = Date.now(); this.retries = (this.retries ?? 0) + 1; } else this.retries = 0;
+        cx.notify();
         this.loadAgent(cx, this.agentId, true);
         // Warm the pinned agents so switching to them is instant.
         cx.spawn(async (cx) => {
@@ -263,7 +281,9 @@ export default class LettaMemory extends View {
         });
       } catch (e) {
         if (token !== this.token) return;
-        this.loading = false; this.error = String(e.message ?? e); cx.notify();
+        // E.g. Letta restarting while the panel opened. Keep the picked agent's memory on screen
+        // and try the list again (the 500 ms timer below), instead of staying on "No agent".
+        this.loading = false; this.error = String(e.message ?? e); this.errorAt = Date.now(); this.retries = (this.retries ?? 0) + 1; cx.notify();
       }
     });
   }
@@ -471,7 +491,8 @@ export default class LettaMemory extends View {
   header(t, agent, wide, cx) {
     const iconButton = (id, name, onClick) => h_flex().id(id).size(26).flex_none().justify_center().items_center().rounded(6).cursor_pointer()
       .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click(onClick).child(icon(name, 14, t.muted));
-    const name = agent?.name ?? (this.loading ? "Loading…" : "No agent");
+    // Without the list (still loading, or it failed) show the picked agent's short id, not "No agent".
+    const name = agent?.name ?? (this.loading ? "Loading…" : this.agentId ? this.agentId.replace(/^agent-(local-)?/, "").slice(0, 8) + "…" : "No agent");
     const hl = this.health.get(this.agentId), worth = hl?.issues?.filter((i) => i.severity !== "low").length ?? 0;
     const views = [["graph", "Graph", "graph"], ["files", "Files", "files"], ["health", worth ? `Health ${worth}` : "Health", "alert"]];
     const value = this.view;
@@ -746,7 +767,10 @@ export default class LettaMemory extends View {
     const found = this.matches(d);
     const issues = hl.issues.filter((i) => !found || !i.path || found.has(i.path));
     const titles = { secret: "Possible secrets", "broken-ref": "Broken links", sync: "Not saved or out of sync", size: "Size", "gone-agent": "Deleted agents still mentioned",
-      "missing-path": "Paths that no longer exist", orphan: "Hidden from the agent (no MEMORY.md index)", format: "Missing or weak descriptions" };
+      "missing-path": "Paths that no longer exist", orphan: "Hidden from the agent (no MEMORY.md index)", stale: "Due for a recheck", format: "Missing or weak descriptions",
+      "verify-format": "Unreadable verification lines" };
+    // A file's verification line (helper check 8): when it was last checked against reality, and how much.
+    const checked = (i) => [i.verified && i.verified !== "never" ? `verified ${i.verified}` : null, i.scope ? `scope: ${i.scope}` : null].filter(Boolean).join(" · ");
     const order = Object.keys(titles), sevColor = { high: t.ansi1, medium: "#facc15", low: t.muted };
     const coreLimit = hl.limits?.maxCoreMemoryCharacters ?? 65536, core = hl.core_characters ?? 0, ratio = Math.min(1, core / coreLimit);
     const rows = [];
@@ -765,7 +789,8 @@ export default class LettaMemory extends View {
           .child(div().mt(5).w(7).h(7).flex_none().rounded_full().bg(sevColor[i.severity]))
           .child(v_flex().flex_1().min_w(0).gap(1)
             .children([i.path ? div().truncate().font_family(mono()).text_size(S().secondary).child(i.path) : null].filter(Boolean))
-            .child(div().text_size(S().secondary).text_color(t.muted).child(i.detail))));
+            .child(div().text_size(S().secondary).text_color(t.muted).child(i.detail))
+            .children(kind === "stale" && checked(i) ? [div().text_size(S().label).text_color(t.muted).child(checked(i))] : [])));
       });
     }
     const counts = ["high", "medium", "low"].map((sv) => [sv, issues.filter((i) => i.severity === sv).length]);

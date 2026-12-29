@@ -2,7 +2,7 @@
 # Everything that must pass before a release (tools/release.sh runs it; run it any time):
 #   1. no personal data in tracked text files
 #   2. JSON files parse, the helper compiles, the panel and helper carry the same version
-#   3. the follow-main tests pass
+#   3. the follow-main and health verification-line tests pass
 #   4. `herdr-app check` passes for the mod (skipped when herdr-app isn't installed)
 #   5. lists pictures and videos changed since the last release, to look at by eye
 #
@@ -45,6 +45,7 @@ hv=$(sed -n 's/^VERSION = "\(.*\)".*/\1/p' helper/letta-memview)
 
 # 3. Tests.
 node tests/follow-main.test.mjs >/tmp/loci-test.$$ 2>&1 && ok "follow-main tests" || { bad "follow-main tests:"; sed 's/^/     /' /tmp/loci-test.$$; }
+python3 tests/health-verify.test.py >/tmp/loci-test.$$ 2>&1 && ok "health verification-line tests" || { bad "health verification-line tests:"; sed 's/^/     /' /tmp/loci-test.$$; }
 rm -f /tmp/loci-test.$$
 
 # 4. Herdr's own check of the mod.

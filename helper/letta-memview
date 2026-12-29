@@ -9,7 +9,7 @@ Commands (all print JSON, except `read`):
   diff <agent-id> <sha>  one commit's patch, per file and hunk
   graph <agent-id>       nodes (core / external / skill), groups and reference edges
   overview <agent-id>    tree + graph + history in one call
-  health <agent-id>      memory checks: broken refs, orphans, gone agents, format, size, sync, secrets
+  health <agent-id>      memory checks: broken refs, orphans, gone agents, format, size, sync, secrets, recheck due
   version                this helper's Loci version
 
 Local agents are read from their live memfs working tree. Cloud agents are read from
@@ -346,6 +346,64 @@ SECRET_PATTERNS = [
     ("private key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
 ]
 STATUS_WORDS = r"\b(currently|in progress|pending|wip|todo|as of|for now|right now|next step|진행 중|대기|현재|지금 상태|미확인)\b"
+VERIFY_TYPES = {"state", "decision", "preference", "runbook", "project", "incident"}
+
+
+def verify_line(text):
+    """The verification line: the first non-blank body line after the frontmatter, written as
+    `> type: state · verified: 2026-12-29 · recheck: 2027-01-28 · scope: …` (Letta's memory hook
+    only allows description/read_only/limit in frontmatter, so it lives in the body).
+    Returns {field: value} or None when the file has no such line."""
+    import re
+    lines = (text or "").splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None
+    try:
+        end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+    except StopIteration:
+        return None
+    first = next((l.strip() for l in lines[end + 1:] if l.strip()), "")
+    m = re.match(r"^>?\s*type\s*:", first, re.I)
+    if not m:
+        return None
+    fields = {}
+    for part in re.split(r"\s+[·|]\s+", first.lstrip(">").strip()):
+        k, sep, v = part.partition(":")
+        if sep:
+            fields[k.strip().lower()] = v.strip()
+    return fields
+
+
+def verify_issues(fields, today):
+    """Issues for one verification line, as (kind, severity, detail, extra). `today` is YYYY-MM-DD.
+    Only an explicit recheck date or `verified: never` makes a file stale; no date is ever guessed
+    (git dates are not used: bulk tidy-ups rewrite them)."""
+    import datetime
+    def day(s):
+        try:
+            return datetime.date.fromisoformat(s) if len(s) == 10 else None
+        except ValueError:
+            return None
+    out, now = [], datetime.date.fromisoformat(today)
+    verified, recheck, scope, kind = fields.get("verified", ""), fields.get("recheck", ""), fields.get("scope", ""), fields.get("type", "")
+    extra = {k: v for k, v in (("type", kind), ("verified", verified), ("recheck", recheck), ("scope", scope)) if v}
+    bad = []
+    if kind.lower() not in VERIFY_TYPES:
+        bad.append(f"type '{kind}' is not one of {', '.join(sorted(VERIFY_TYPES))}" if kind else "type is empty")
+    if not verified:
+        bad.append("no verified: date")
+    elif verified.lower() != "never" and not day(verified):
+        bad.append(f"verified '{verified}' is not a YYYY-MM-DD date")
+    if recheck and not day(recheck):
+        bad.append(f"recheck '{recheck}' is not a YYYY-MM-DD date")
+    if bad:
+        out.append(("verify-format", "low", "verification line: " + "; ".join(bad), extra))
+    if verified.lower() == "never":
+        out.append(("stale", "medium", "never verified against the real state", extra))
+    elif day(recheck) and day(recheck) <= now:
+        late = (now - day(recheck)).days
+        out.append(("stale", "medium", "recheck due today" if late == 0 else f"recheck was due {recheck} ({late} day{'s' if late != 1 else ''} ago)", extra))
+    return out
 
 
 def health(a):
@@ -499,6 +557,17 @@ def health(a):
             if m:
                 s = m.group(0)
                 add("secret", "high", p, f"looks like a {label} ({s[:6]}…{s[-3:]}); memory should never hold secrets")
+
+    # 8. Not checked for a while: files that carry a verification line (see verify_line) whose
+    #    recheck date has come, or that say verified: never. Files without the line are skipped.
+    today = time.strftime("%Y-%m-%d")
+    for p in md:
+        if p.startswith("skills/"):
+            continue
+        fields = verify_line(texts.get(p))
+        for kind, sev, detail, extra in verify_issues(fields, today) if fields else []:
+            add(kind, "low" if archived(p) else sev, p, detail)
+            issues[-1].update(extra)
 
     rank = {"high": 0, "medium": 1, "low": 2}
     issues.sort(key=lambda i: (rank[i["severity"]], i["kind"], i["path"]))

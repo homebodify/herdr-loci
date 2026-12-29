@@ -7,7 +7,8 @@ Usage: make-demo-memory.py <dir> [--name Demo] [--seed 7] [--scale 1.0] [--rich]
 --rich    extra core files and folders (decisions, people, experiments, meetings) for a busy graph
 --issues  plant problems for the Health view: a broken link, a missing description, an
           oversized file, a mention of a deleted agent, a gone local path, an unindexed folder
-          and an uncommitted edit
+          and an uncommitted edit, plus verification lines that are overdue, never verified and
+          malformed
 
 Everything in it is made up: an agent called "Demo" that helps a fictional designer. Files follow
 the memfs-v2 layout (root MEMORY.md, core files at the root, external files in folders, skills in
@@ -122,6 +123,13 @@ def main(argv):
         write(root, "projects/garden-app.md", open(os.path.join(root, "projects/garden-app.md")).read()
               + "\nHanded over by agent-local-00000000-0000-4000-8000-000000000000 (since deleted).\n")
         write(root, "notes/scratch.md", "---\nname: scratch\ndescription: Loose notes that never got an index.\n---\n\n- try a darker card style\n")
+        # Verification lines (Health check 8): one recheck overdue, one never verified, one bad date.
+        ago = lambda n: time.strftime("%Y-%m-%d", time.localtime(time.time() - n * 86400))
+        for path, line in [("reference/type-scale.md", f"> type: state · verified: {ago(40)} · recheck: {ago(10)} · scope: type sizes and line heights in the garden-app prototype only; the reading-log screens and the printed style sheet were not compared"),
+                           ("reference/color-notes.md", "> type: decision · verified: never"),
+                           ("reference/browser-checks.md", "> type: runbook · verified: 2026-13-40")]:
+            text = open(os.path.join(root, path)).read()
+            write(root, path, text.replace("\n---\n\n", f"\n---\n\n{line}\n\n", 1))
         commit(root, "record: handoff, research and loose notes", day)
         write(root, "style.md", open(os.path.join(root, "style.md")).read() + "\n- Prefer sentence case in buttons.\n")
     print(root)

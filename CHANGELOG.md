@@ -10,6 +10,12 @@ Versions are `0.minor.patch`; the first number stays 0.
   minor is older.
 - **patch** (0.x.y): fixes, wording and docs, small adjustments.
 
+## 0.2.0
+
+- Health flags notes marked `verified: never`, rechecks due today or earlier, and unreadable verification dates. Update the helper too to enable these checks.
+- The Memory button now lines up with Files and Changes on Herdr's new tab bar and keeps its old size on older layouts.
+- If the agent list fails to load or comes back empty, Loci retries while the panel is open. The wait starts at about five seconds and grows to about two minutes.
+
 ## 0.1.1
 
 - The Update card shows release notes as whole sentences (wrapped lines are joined).
